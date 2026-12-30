@@ -2,6 +2,8 @@
 //! menus of this version. Without a window it plays a list of key presses.
 pub(crate) mod debug;
 pub(crate) mod input;
+#[cfg(windows)]
+mod pads;
 use crate::Result;
 use crate::devices::Devices;
 use crate::devices::audio::Output;
@@ -963,7 +965,7 @@ impl Host {
             let active = w.is_active();
             let pad = if active && (self.settings.gamepad || self.binding.is_some()) {
                 let last = self.pads.held;
-                let held = self.pads.poll();
+                let held = self.pads.poll(w);
                 pad_edge = held & !last;
                 if self.settings.gamepad { held } else { 0 }
             } else {

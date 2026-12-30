@@ -247,18 +247,18 @@ impl MenuArrows {
 
 #[repr(C)]
 #[derive(Default)]
-struct State {
-    packet: u32,
-    buttons: u16,
-    left_trigger: u8,
-    right_trigger: u8,
-    x: i16,
-    y: i16,
-    right_x: i16,
-    right_y: i16,
+pub(super) struct State {
+    pub packet: u32,
+    pub buttons: u16,
+    pub left_trigger: u8,
+    pub right_trigger: u8,
+    pub x: i16,
+    pub y: i16,
+    pub right_x: i16,
+    pub right_y: i16,
 }
 impl State {
-    fn buttons(&self) -> u16 {
+    pub fn buttons(&self) -> u16 {
         let mut buttons = self.buttons & !0xc00;
         // The left stick follows the D-pad. Keep the centre dead zone quiet.
         for (held, bit) in [
@@ -281,13 +281,20 @@ impl State {
 pub struct Pads {
     slots: u8,
     scan: Option<Instant>,
+    #[cfg(windows)]
+    others: Option<super::pads::Others>,
     pub held: u16,
 }
 impl Pads {
     pub fn connected(&self) -> bool {
+        #[cfg(windows)]
+        if self.others.as_ref().is_some_and(|o| o.connected()) {
+            return true;
+        }
         self.slots != 0
     }
-    pub fn poll(&mut self) -> u16 {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub fn poll(&mut self, window: &Window) -> u16 {
         let scan = self
             .scan
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
@@ -305,6 +312,13 @@ impl Pads {
             } else {
                 self.slots &= !(1 << slot)
             }
+        }
+        #[cfg(windows)]
+        {
+            let others = self
+                .others
+                .get_or_insert_with(|| super::pads::Others::start(window.get_window_handle()));
+            held |= others.held();
         }
         self.held = held;
         held

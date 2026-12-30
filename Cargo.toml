@@ -16,6 +16,10 @@ sha2 = "0.10"
 mlua = { version = "0.11", features = ["lua54", "vendored"] }
 rfd = "0.18"
 
+[target.'cfg(windows)'.dependencies]
+# DirectInput. The same version as in wgpu.
+windows = { version = "0.62", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_HumanInterfaceDevice", "Win32_System_LibraryLoader"] }
+
 [profile.dev]
 opt-level = 1
 

@@ -28,6 +28,12 @@ Saves go to `shadowjog.srm` and settings to `shadowjog.cfg`, both in the current
 | `--input=700:Start,900:Down` | Press buttons on these frames, each for one frame |
 | `--capture=50,100` | Save these frames in `target/frames` |
 
+## Controllers
+
+On Windows, the game reads Xbox (XInput) pads, the DualSense and DualSense Edge, the 2026 Steam Controller, and other pads through DirectInput. Turn them on or off and change the buttons under **F1 → Gamepad bindings**. The menu uses Xbox names: on a DualSense, A is Cross, B is Circle, X is Square and Y is Triangle.
+
+DirectInput does not tell what a button is called, so on other pads the names may not match. Bind them by pressing them. The first twelve buttons, the D-pad and the left stick work. Wheels, pedals and flight controls are ignored.
+
 ## Make a mod or edit a map
 
 Start with [a Lua script](#lua-scripting), [paint tiles with F8](#tile-editor), or [build a room with F4](#world-editor). The [trigger walkthrough](#run-a-script-when-jake-enters-an-area) connects a Lua script to a spot on the map.
