@@ -4,6 +4,7 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::Place;
+use crate::devices::picture::{MARGIN, WIDTH};
 use crate::state::tables::*;
 use crate::state::{Field, Ref};
 
@@ -151,7 +152,15 @@ impl Game<'_> {
             || sy.wrapping_add(16 * rows + 8) >= 0x8000
             || sx.wrapping_add(16 * cols + 8) >= 0x8000
         {
-            self.set(Field::Flags(a), flags | 0x800);
+            // In a wide picture, whoever is beside the original's screen can
+            // also shoot and be shot at.
+            let end = (sx as i16 as i32) + 16 * cols as i32;
+            let seen = self.host.mouse.sides
+                && sy.wrapping_add(16 * rows + 8) < 0x8000
+                && (sx as i16 as i32) < WIDTH as i32 + MARGIN
+                && end > -MARGIN;
+            let on_screen = if seen { 4 } else { 0 };
+            self.set(Field::Flags(a), flags | 0x800 | on_screen);
             return Ok(());
         }
         let tile = self.get(Field::FirstSprite(a));

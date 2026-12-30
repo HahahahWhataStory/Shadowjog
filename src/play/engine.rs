@@ -84,6 +84,7 @@ impl Game<'_> {
     }
     pub(crate) fn load_scene(&mut self, id: u16) -> Result {
         self.host.mouse.shape = 0;
+        self.host.mouse.placed = false;
         self.quick = None;
         self.mark(&format!("LoadScene ${id:04X}"));
         self.set(Field::Scene(0), id);
@@ -185,6 +186,7 @@ impl Game<'_> {
         self.devices.frame_events(false, true);
         self.devices.set_line_channels(0);
         self.devices.show_map(None);
+        self.host.mouse.sides = false;
         crate::devices::video::reset(&mut self.devices);
         Ok(())
     }
@@ -251,6 +253,7 @@ impl Game<'_> {
         if self.debug.info && self.host.frame.is_multiple_of(8) {
             self.debug_info()
         }
+        self.host.mouse.free = true;
         self.move_cursor()?;
         self.interact()?;
         self.tasks()?;

@@ -316,6 +316,7 @@ impl Game<'_> {
         self.set(Field::PortraitPending(0), 0xffff)
     }
     fn pointer(&mut self) {
+        self.host.mouse.sides = self.host.wide() && self.devices.sides_visible();
         let kind = self.get(Field::PointerUpload(0));
         if kind != 0 {
             let src = match kind {
@@ -346,6 +347,12 @@ impl Game<'_> {
         let cursor = [x, y, 0, 0x30];
         self.devices
             .upload(Target::Pointer, &cursor[..if shown { 4 } else { 2 }]);
+        if shown && self.host.mouse.sides {
+            // Read off the clock, which must not depend on the port.
+            if let Ok(x) = self.at_once(|g| Ok(g.pointer_x())) {
+                self.devices.place_pointer(x >> 8)
+            }
+        }
     }
     fn brightness(&mut self) {
         let rate = self.get(Field::FadeStep(0)) as i16;

@@ -353,6 +353,26 @@ impl State {
     }
 }
 
+/// How far the right stick moves the cursor in a tick, in 1/256 pixels. A light
+/// push is for small steps.
+fn cursor_speed([x, y]: [i16; 2]) -> [i16; 2] {
+    const REST: f32 = 8000.;
+    const FASTEST: f32 = 1024.;
+    let (x, y) = (f32::from(x), f32::from(y));
+    let length = x.hypot(y);
+    if length <= REST {
+        return [0, 0];
+    }
+    let push = ((length - REST) / (32767. - REST)).min(1.);
+    // Up is positive on a stick.
+    [x, -y].map(|v| (v / length * push * push * FASTEST) as i16)
+}
+/// Of two sticks, the one pushed further.
+pub(super) fn further(a: [i16; 2], b: [i16; 2]) -> [i16; 2] {
+    let length = |s: [i16; 2]| s.map(|v| i64::from(v).pow(2)).iter().sum::<i64>();
+    if length(b) > length(a) { b } else { a }
+}
+
 #[derive(Default)]
 pub struct Pads {
     slots: u8,
@@ -360,8 +380,13 @@ pub struct Pads {
     #[cfg(windows)]
     others: Option<super::pads::Others>,
     pub held: u16,
+    /// Position of the right stick.
+    right: [i16; 2],
 }
 impl Pads {
+    pub fn cursor_speed(&self) -> [i16; 2] {
+        cursor_speed(self.right)
+    }
     pub fn connected(&self) -> bool {
         #[cfg(windows)]
         if self.others.as_ref().is_some_and(|o| o.connected()) {
@@ -378,6 +403,7 @@ impl Pads {
             self.scan = Some(Instant::now())
         }
         let mut held = 0;
+        let mut right = [0; 2];
         for slot in 0..4 {
             if !scan && self.slots & (1 << slot) == 0 {
                 continue;
@@ -385,6 +411,7 @@ impl Pads {
             if let Some(state) = read(slot) {
                 self.slots |= 1 << slot;
                 held |= state.buttons();
+                right = further(right, [state.right_x, state.right_y])
             } else {
                 self.slots &= !(1 << slot)
             }
@@ -395,8 +422,10 @@ impl Pads {
                 .others
                 .get_or_insert_with(|| super::pads::Others::start(window.get_window_handle()));
             held |= others.held();
+            right = further(right, others.right())
         }
         self.held = held;
+        self.right = right;
         held
     }
 }
@@ -418,14 +447,38 @@ fn read(_: u32) -> Option<State> {
 #[derive(Default)]
 pub struct Mouse {
     pub shape: u16,
-    pub position: Option<[u16; 2]>,
+    /// Beside the original's screen, columns are below 0 or above 255.
+    pub position: Option<[i16; 2]>,
+    /// A wide picture shows more of the scene at its sides, so aiming there works.
+    pub sides: bool,
     pub active: bool,
+    /// The mouse was the last to aim. It may have left the picture since.
+    aims: bool,
+    /// How far the right stick moves the cursor in each tick.
+    pub stick: [i16; 2],
+    /// The game goes on while the cursor is out, so the player can walk.
+    pub free: bool,
+    /// Directions walk and do not move the cursor. Only counts while free.
+    pub walks: bool,
+    /// The right stick moves the cursor.
+    pub stick_on: bool,
+    /// The setting that keeps the hand out while the mouse aims.
+    pub always: bool,
+    /// The hand is out by itself, not because the player asked for it.
+    pub roams: bool,
+    /// The cursor has a place in this scene to come back to.
+    pub placed: bool,
     down: [bool; 3],
     held: [u16; 3],
     pub pressed: Option<usize>,
 }
 
-fn position((w, h): (usize, usize), (x, y): (f32, f32), wide: bool) -> Option<[u16; 2]> {
+fn position(
+    (w, h): (usize, usize),
+    (x, y): (f32, f32),
+    wide: bool,
+    sides: bool,
+) -> Option<[i16; 2]> {
     if w == 0 || h == 0 {
         return None;
     }
@@ -439,18 +492,20 @@ fn position((w, h): (usize, usize), (x, y): (f32, f32), wide: bool) -> Option<[u
     };
     let x = convert(x, w, width, columns) - margin;
     let y = convert(y, h, HEIGHT as f32, HEIGHT as f32);
-    if !(0.0..WIDTH as f32).contains(&x) || !(0.0..HEIGHT as f32).contains(&y) {
+    let beside = if sides { margin } else { 0. };
+    if !(-beside..WIDTH as f32 + beside).contains(&x) || !(0.0..HEIGHT as f32).contains(&y) {
         return None;
     }
-    Some([x as u16, y as u16])
+    Some([x.floor() as i16, y as i16])
 }
 impl Mouse {
     pub fn poll(&mut self, w: &Window, wide: bool, menu: bool, bindings: &Bindings) -> u16 {
         let at = w
             .get_unscaled_mouse_pos(MouseMode::Discard)
-            .and_then(|xy| position(w.get_size(), xy, wide));
+            .and_then(|xy| position(w.get_size(), xy, wide, self.sides));
         if at != self.position {
             self.active = at.is_some();
+            self.aims |= self.active;
             self.position = at;
         }
         let buttons = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
@@ -469,6 +524,7 @@ impl Mouse {
                 self.pressed.get_or_insert(i);
                 if self.position.is_some() {
                     self.active = true;
+                    self.aims = true;
                     self.held[i] = if menu {
                         [0x8000, 0x2000, 0][i]
                     } else {
@@ -486,7 +542,51 @@ impl Mouse {
         self.down = buttons;
         self.held[0] | self.held[1] | self.held[2]
     }
-    pub fn target(&self) -> Option<[u16; 2]> {
+    /// Forget the mouse, as when another window is in front.
+    pub fn leave(&mut self) {
+        *self = Self {
+            shape: self.shape,
+            free: self.free,
+            walks: self.walks,
+            roams: self.roams,
+            placed: self.placed,
+            ..Default::default()
+        }
+    }
+    /// Decide whether directions walk or move the cursor. They walk if the mouse
+    /// or the right stick aims. Those of a controller are also in `pad`, and
+    /// `new` has those not held before.
+    pub fn share(&mut self, directions: u16, new: u16, pad: u16, stick: Option<[i16; 2]>) {
+        self.stick_on = stick.is_some();
+        self.stick = stick.unwrap_or_default();
+        let out = self.shape != 0;
+        if out && self.stick != [0, 0] {
+            (self.active, self.aims) = (false, false)
+        }
+        if directions == 0 {
+            return;
+        }
+        let from_pad = directions & pad != 0;
+        self.walks = self.free && (self.stick_on || self.aims && !from_pad);
+        // Keys go together with a mouse that always aims.
+        let keep = self.always && !from_pad;
+        // Without the cursor, a direction still held must not undo a click.
+        if if out { !self.walks } else { new != 0 && !keep } {
+            self.active = false;
+            self.aims &= keep
+        }
+    }
+    /// Whether the hand should be out whenever nothing else is.
+    pub fn always_out(&self) -> bool {
+        self.stick_on || self.always && self.aims
+    }
+    /// First and last column for the cursor.
+    pub fn reach(&self) -> [i32; 2] {
+        let more = if self.sides { MARGIN } else { 0 };
+        [3 - more, 239 + more]
+    }
+    /// Column and row that the mouse points at, in 1/256 pixels.
+    pub fn target(&self) -> Option<(i32, u16)> {
         if !self.active {
             return None;
         }
@@ -496,10 +596,11 @@ impl Mouse {
         } else {
             (0, 0)
         };
-        Some([
-            x.saturating_sub(dx).clamp(3, 239) << 8,
-            y.saturating_sub(dy).clamp(3, 206) << 8,
-        ])
+        let [start, end] = self.reach();
+        Some((
+            i32::from(x - dx).clamp(start, end) << 8,
+            ((y - dy).clamp(3, 206) as u16) << 8,
+        ))
     }
 }
 
@@ -656,14 +757,98 @@ mod tests {
     }
 
     #[test]
+    fn directions_walk_while_something_else_aims() {
+        const UP: u16 = 0x800;
+        let off = None;
+        let on = Some([0, 0]);
+        let mouse = |aims| Mouse {
+            shape: crate::play::cursor::HAND,
+            position: Some([10, 10]),
+            active: aims,
+            aims,
+            free: true,
+            ..Default::default()
+        };
+        // Keys walk with the mouse, and move the cursor without.
+        for aims in [true, false] {
+            let mut m = mouse(aims);
+            m.share(UP, UP, 0, off);
+            assert_eq!((m.walks, m.active), (aims, aims));
+        }
+        // Also when it is beside the picture.
+        let mut m = mouse(true);
+        (m.active, m.position) = (false, None);
+        m.share(UP, UP, 0, off);
+        assert!(m.walks);
+        // A controller needs the setting.
+        for (stick, walks) in [(off, false), (on, true)] {
+            let mut m = mouse(false);
+            m.share(UP, UP, UP, stick);
+            assert_eq!(m.walks, walks);
+        }
+        // Nothing walks while the game waits for a choice.
+        let mut m = mouse(true);
+        m.free = false;
+        m.share(UP, 0, UP, on);
+        assert!(!m.walks && !m.active);
+        // The stick takes over from the mouse.
+        let mut m = mouse(true);
+        m.share(0, 0, 0, Some([5, 0]));
+        assert!(!m.active && m.stick == [5, 0]);
+        // Clicking during a walk brings the cursor to the mouse.
+        let mut m = mouse(false);
+        m.shape = 0;
+        m.update([true, false, false], false, &Bindings::default());
+        m.share(UP, 0, 0, off);
+        assert!(m.active && m.walks);
+        m.share(UP, UP, 0, off);
+        assert!(!m.active);
+        // If the mouse always aims, keys never take that away.
+        for (shape, free) in [(0, true), (crate::play::cursor::HAND, false)] {
+            let mut m = mouse(true);
+            (m.always, m.shape, m.free) = (true, shape, free);
+            m.share(UP, UP, 0, off);
+            assert!(m.always_out());
+            m.share(UP, UP, UP, off);
+            assert!(!m.always_out());
+        }
+        // Neither does it need the mouse with the right stick.
+        let mut m = mouse(false);
+        m.share(UP, UP, 0, on);
+        assert!(m.always_out() && m.walks);
+        m.leave();
+        assert!(!m.always_out());
+    }
+    #[test]
+    fn right_stick_speed() {
+        assert_eq!(cursor_speed([0, 0]), [0, 0]);
+        assert_eq!(cursor_speed([5000, -5000]), [0, 0]);
+        assert_eq!(cursor_speed([32767, 0]), [1024, 0]);
+        // Up on the stick is up on the screen.
+        assert_eq!(cursor_speed([0, 32767]), [0, -1024]);
+        let [x, y] = cursor_speed([i16::MIN; 2]);
+        assert!(x == -y && (-725..-720).contains(&x));
+        let [x, _] = cursor_speed([16000, 0]);
+        assert!((1..256).contains(&x));
+        assert_eq!(further([1, -9], [5, 5]), [1, -9]);
+        assert_eq!(further([0, 0], [i16::MIN; 2]), [i16::MIN; 2]);
+    }
+
+    #[test]
     fn pointer_tracks_content() {
-        assert_eq!(position((1600, 900), (800., 450.), true), Some([128, 112]));
-        assert_eq!(position((1600, 900), (287., 450.), true), None);
-        assert_eq!(position((1600, 900), (288., 450.), true), Some([0, 112]));
-        assert_eq!(position((1920, 1080), (10., 500.), false), None);
-        assert_eq!(position((1024, 1024), (512., 63.), false), None);
         assert_eq!(
-            position((1024, 1024), (512., 512.), false),
+            position((1600, 900), (800., 450.), true, false),
+            Some([128, 112])
+        );
+        assert_eq!(position((1600, 900), (287., 450.), true, false), None);
+        assert_eq!(
+            position((1600, 900), (288., 450.), true, false),
+            Some([0, 112])
+        );
+        assert_eq!(position((1920, 1080), (10., 500.), false, false), None);
+        assert_eq!(position((1024, 1024), (512., 63.), false, false), None);
+        assert_eq!(
+            position((1024, 1024), (512., 512.), false, false),
             Some([128, 112])
         );
         let m = Mouse {
@@ -672,6 +857,20 @@ mod tests {
             shape: crate::play::cursor::WEAPON,
             ..Default::default()
         };
-        assert_eq!(m.target(), Some([121 << 8, 106 << 8]));
+        assert_eq!(m.target(), Some((121 << 8, 106 << 8)));
+        // Beside the screen, but only while the scene goes on there.
+        for (x, column) in [(1., -72), (287., -1), (1599., 327)] {
+            let at = |sides| position((1600, 900), (x, 450.), true, sides);
+            assert_eq!((at(true), at(false)), (Some([column, 112]), None));
+        }
+        for (column, sides, x) in [(-72, true, -69), (327, true, 311), (327, false, 239)] {
+            let m = Mouse {
+                position: Some([column, 112]),
+                active: true,
+                sides,
+                ..Default::default()
+            };
+            assert_eq!(m.target(), Some((x << 8, 112 << 8)));
+        }
     }
 }

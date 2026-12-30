@@ -240,12 +240,17 @@ mod density {
 pub struct Settings {
     pub wide: bool,
     pub instant_text: bool,
-    /// Topics with a reply that the player has not heard are bold.
+    /// Topics with a reply that the player has not heard are bold, and so is
+    /// Talk while there is something new to hear.
     pub new_topics: bool,
     /// The menu of an actor has the items that work on it.
     pub quick_items: bool,
     pub fullscreen: bool,
     pub gamepad: bool,
+    /// The right stick moves the cursor, and the player walks meanwhile.
+    pub stick_cursor: bool,
+    /// The hand stays out while the mouse is in use.
+    pub mouse_cursor: bool,
     pub bindings: input::Bindings,
 }
 impl Default for Settings {
@@ -257,6 +262,8 @@ impl Default for Settings {
             quick_items: false,
             fullscreen: false,
             gamepad: true,
+            stick_cursor: false,
+            mouse_cursor: true,
             bindings: Default::default(),
         }
     }
@@ -277,6 +284,8 @@ impl Settings {
             quick_items: value("quick_items").as_deref() == Some("on"),
             fullscreen: value("display").as_deref() == Some("borderless"),
             gamepad: value("gamepad").as_deref() != Some("off"),
+            stick_cursor: value("stick_cursor").as_deref() == Some("on"),
+            mouse_cursor: value("mouse_cursor").as_deref() != Some("click"),
             bindings: Default::default(),
         };
         settings.bindings.load(text);
@@ -297,11 +306,14 @@ impl Settings {
         };
         let on = |b| if b { "on" } else { "off" };
         lines += &format!(
-            "display={display}\ngamepad={}\nnew_topics={}\nquick_items={}\n",
+            "display={display}\ngamepad={}\nstick_cursor={}\nnew_topics={}\nquick_items={}\n",
             on(self.gamepad),
+            on(self.stick_cursor),
             on(self.new_topics),
             on(self.quick_items)
         );
+        let mouse = if self.mouse_cursor { "always" } else { "click" };
+        lines += &format!("mouse_cursor={mouse}\n");
         self.bindings.write(&mut lines);
         if let Some(shader) = shader {
             lines += &format!("shader={shader}\n")
@@ -665,6 +677,11 @@ impl Host {
                     }
                     .into(),
                 ),
+                ("Right stick cursor".into(), on(s.stick_cursor)),
+                (
+                    "Mouse cursor".into(),
+                    if s.mouse_cursor { "always" } else { "on click" }.into(),
+                ),
                 ("Keyboard bindings".into(), ">".into()),
                 ("Gamepad bindings".into(), ">".into()),
                 ("Mouse bindings".into(), ">".into()),
@@ -740,9 +757,9 @@ impl Host {
                 self.menu = Some(Menu {
                     page: Page::Settings,
                     row: match page {
-                        Page::Keyboard => 6,
-                        Page::Gamepad => 7,
-                        _ => 8,
+                        Page::Keyboard => 8,
+                        Page::Gamepad => 9,
+                        _ => 10,
                     },
                     note: String::new(),
                 })
@@ -774,7 +791,7 @@ impl Host {
             menu.note.clear();
             return;
         }
-        let sideways = matches!((page, row), (Page::Settings, 0..=5) | (Page::Keyboard, 0));
+        let sideways = matches!((page, row), (Page::Settings, 0..=7) | (Page::Keyboard, 0));
         if row >= rows.len() || (edge & 0xd0c0 == 0 && !(sideways && edge & 0x300 != 0)) {
             return;
         }
@@ -838,8 +855,24 @@ impl Host {
             }
             (Page::Settings, 4) => self.set_fullscreen(!self.settings.fullscreen)?,
             (Page::Settings, 5) => self.settings.gamepad ^= true,
-            (Page::Settings, 6..=8) => {
-                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 6]);
+            (Page::Settings, 6) => {
+                self.settings.stick_cursor ^= true;
+                println!(
+                    "{:5} Right stick cursor: {}",
+                    self.time(),
+                    self.settings.stick_cursor
+                )
+            }
+            (Page::Settings, 7) => {
+                self.settings.mouse_cursor ^= true;
+                println!(
+                    "{:5} Mouse cursor always: {}",
+                    self.time(),
+                    self.settings.mouse_cursor
+                )
+            }
+            (Page::Settings, 8..=10) => {
+                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 8]);
                 return Ok(());
             }
             (Page::Keyboard, 1..=12) | (Page::Gamepad, 0..=11) | (Page::Mouse, 0..=2) => {
@@ -1027,13 +1060,19 @@ impl Host {
                     self.title_menu || self.menu.is_some(),
                     &self.settings.bindings,
                 );
-                if down & 0x0f00 != 0 {
-                    self.mouse.active = false
-                }
+                let directions = down & 0xf00;
+                let settings = &self.settings;
+                let stick = settings.gamepad && settings.stick_cursor && self.pads.connected();
+                let stick = stick.then(|| self.pads.cursor_speed());
+                self.mouse.always = settings.mouse_cursor;
+                self.mouse.share(
+                    directions,
+                    directions & !self.down,
+                    settings.bindings.buttons(|_| false, pad),
+                    stick,
+                );
             } else {
-                let shape = self.mouse.shape;
-                self.mouse = Default::default();
-                self.mouse.shape = shape;
+                self.mouse.leave()
             }
             let hidden = self.mouse.active && self.mouse.shape != 0 && self.menu.is_none();
             if hidden != self.mouse_hidden {
@@ -1189,7 +1228,7 @@ mod tests {
     fn port_options_capture_and_reset() {
         let mut h = Host::new(true, true, 100).unwrap();
         h.port_options();
-        for row in 2..=6 {
+        for row in 2..=8 {
             h.choose(Page::Settings, row, "").unwrap();
         }
         h.open_menu(Page::Keyboard);
@@ -1199,12 +1238,12 @@ mod tests {
         assert!(h.binding.is_none());
         assert_eq!(h.settings.bindings.keys[0], Key::K);
         h.back();
-        h.choose(Page::Settings, 7, "").unwrap();
+        h.choose(Page::Settings, 9, "").unwrap();
         h.choose(Page::Gamepad, 0, "").unwrap();
         h.bind(None, 1 << 11, false);
         assert_eq!(h.settings.bindings.pad[0], 11);
         h.back();
-        h.choose(Page::Settings, 8, "").unwrap();
+        h.choose(Page::Settings, 10, "").unwrap();
         h.choose(Page::Mouse, 0, "").unwrap();
         h.bind(None, 0, false);
         assert!(h.binding.is_some());
@@ -1216,8 +1255,8 @@ mod tests {
         h.choose(Page::Mouse, 3, "").unwrap();
         assert_eq!(h.settings.bindings.mouse, [0, 1, 2]);
         assert_eq!(h.settings.bindings.pad[0], 11);
-        assert!(h.settings.fullscreen && !h.settings.gamepad);
-        assert!(h.settings.new_topics && h.settings.quick_items);
+        assert!(h.settings.fullscreen && !h.settings.gamepad && !h.settings.mouse_cursor);
+        assert!(h.settings.new_topics && h.settings.quick_items && h.settings.stick_cursor);
         assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         h.choose(Page::Gamepad, 12, "").unwrap();
         assert_eq!(h.settings.bindings.pad, input::Bindings::default().pad);
@@ -1235,7 +1274,7 @@ mod tests {
             assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         }
         h.choose(Page::Keyboard, 13, "").unwrap();
-        assert!(h.menu.as_ref().is_some_and(|m| m.row == 6));
+        assert!(h.menu.as_ref().is_some_and(|m| m.row == 8));
     }
     #[test]
     fn exit_asks_first() {

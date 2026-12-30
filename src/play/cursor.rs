@@ -3,6 +3,7 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::Asset;
+use crate::devices::picture::{MARGIN, WIDTH};
 use crate::interface::windows::{ListMode, Style, Words};
 use crate::play::quick::{GIVE, QuickItem};
 use crate::scripts::dispatch::Service;
@@ -32,9 +33,24 @@ impl Chain {
 }
 
 impl Game<'_> {
+    /// Column of the cursor in 1/256 pixels. In a wide picture it can lie
+    /// beside the original's screen, and there is more than the game's word holds.
+    pub(crate) fn pointer_x(&mut self) -> i32 {
+        i32::from(self.get(POINTER[0])) + self.aside
+    }
+    pub(crate) fn set_pointer_x(&mut self, x: i32) {
+        let inside = x.clamp(0, 0xffff);
+        self.aside = x - inside;
+        self.set(POINTER[0], inside as u16)
+    }
     /// Change the shape, at the player if the cursor is to start there.
+    /// One that is always out stays where it was.
     pub(crate) fn show_cursor(&mut self, shape: u16, start: bool) -> Result {
-        if start {
+        let mouse = &mut self.host.mouse;
+        let stays = mouse.placed && mouse.always_out();
+        mouse.placed = true;
+        mouse.roams = false;
+        if start && !stays {
             let player = self.get(Field::Player(0)) as u32;
             let [x, y, z] = POSITION.map(|p| self.get(p(player)));
             let depth = self.get(Field::Depth(player));
@@ -43,7 +59,7 @@ impl Game<'_> {
             self.set(POINTER[1], (v.0 >> 2).swap_bytes());
             let v = Chain(y.wrapping_add(0x600), true);
             let v = v.sub(x).sub(scroll[0]).sub(16);
-            self.set(POINTER[0], (v.0 >> 2).swap_bytes())
+            self.set_pointer_x((v.0 >> 2).swap_bytes().into())
         }
         let origin = if shape == WEAPON {
             [0x5e4, 0xbe8]
@@ -54,10 +70,9 @@ impl Game<'_> {
             self.set(p, v)
         }
         self.host.mouse.shape = shape;
-        if start && let Some(at) = self.host.mouse.target() {
-            for (p, v) in POINTER.into_iter().zip(at) {
-                self.set(p, v)
-            }
+        if start && let Some((x, y)) = self.host.mouse.target() {
+            self.set_pointer_x(x);
+            self.set(POINTER[1], y)
         }
         self.set(Field::PointerUpload(0), shape);
         self.set(Field::PointerShape(0), shape);
@@ -65,6 +80,7 @@ impl Game<'_> {
     }
     pub(crate) fn hide_cursor(&mut self) -> Result {
         self.host.mouse.shape = 0;
+        self.host.mouse.roams = false;
         self.set(Field::PointerShape(0), 0);
         if self.get(Field::Focus(0)) < 0x8000 {
             self.release()?
@@ -127,6 +143,14 @@ impl Game<'_> {
             let v = self.get(p);
             x = x.wrapping_sub(v)
         }
+        if self.host.mouse.sides {
+            // Any place beside the screen counts as well.
+            let x = x as i16 >> 2;
+            let [left, right, top, bottom] = [left, right, top, bottom].map(|v| v as i16);
+            let at = at[0] as i16;
+            let (start, end) = (x + top - right, x - left + bottom);
+            return (start < at && at <= end).then_some([x as u16, y]);
+        }
         // Left of the screen this divides by 16, which misses such actors.
         let x = if x < 0x8000 {
             x >> 2
@@ -148,7 +172,7 @@ impl Game<'_> {
         let last = self.get(Field::LastActor(0));
         let mut found = None;
         if last < 0x8000 {
-            let at = POINTER.map(|p| self.get(p) >> 8);
+            let at = [(self.pointer_x() >> 8) as u16, self.get(POINTER[1]) >> 8];
             for i in (0..last as u32 + 2).step_by(2).rev() {
                 let a = self.get(Field::Active(i)) as u32;
                 self.drawing_time(300)?;
@@ -168,14 +192,27 @@ impl Game<'_> {
         let kind = self.get(Field::Kind(a));
         if focus < 0x8000 {
             if focus == kind && self.get(Field::PointerTarget(0)) == a as u16 {
+                // The hand must not be dragged along during a walk.
+                let walking = self.host.mouse.roams && self.get(Field::Standing(0)) == 0;
                 for i in 0..2 {
-                    if self.host.mouse.active {
+                    if self.host.mouse.active || walking {
                         self.set(GRIP[i], place[i].wrapping_sub(at[i]));
                         continue;
                     }
                     let v = place[i].wrapping_sub(self.get(GRIP[i]));
+                    if i == 0 && self.host.mouse.sides {
+                        let v = i32::from(v as i16);
+                        if !(-MARGIN..WIDTH as i32 + MARGIN).contains(&v) {
+                            return self.release();
+                        }
+                        self.set_pointer_x(v << 8);
+                        continue;
+                    }
                     if v >= 255 {
                         return self.release();
+                    }
+                    if i == 0 {
+                        self.aside = 0
                     }
                     self.set(POINTER[i], v.swap_bytes())
                 }
@@ -211,6 +248,8 @@ impl Game<'_> {
 
     /// Let the player move the cursor until they press a button.
     fn aim_cursor(&mut self) -> Result {
+        // The scene stands still, so the directions cannot walk.
+        self.host.mouse.free = false;
         loop {
             self.next_input()?;
             self.move_cursor()?;
@@ -296,15 +335,16 @@ impl Game<'_> {
         self.show_cursor(HAND, true)?;
         self.aim_cursor()?;
         self.uncover_windows()?;
-        let [across, down] = POINTER.map(|p| self.get(p) >> 6);
+        let across = (self.pointer_x() >> 6) as i16;
+        let down = self.get(POINTER[1]) >> 6;
         let scroll = SCROLL.map(|p| self.get(p));
         let z = self.get(Field::Z(a));
-        let v = Chain((across / 2).wrapping_add(0x900), true);
+        let v = Chain(((across >> 1) as u16).wrapping_add(0x900), true);
         let v = v.sub(scroll[1]).sub(down).sub(z);
         let y = (v.0 << 1).wrapping_add(scroll[0]) >> 1;
         self.set(Field::GoalY(a), y);
         let x = Chain(y.wrapping_add(0x600), true);
-        self.set(Field::GoalX(a), x.sub(across).sub(scroll[0]).0);
+        self.set(Field::GoalX(a), x.sub(across as u16).sub(scroll[0]).0);
         self.set(Field::Walk(a), 1);
         self.hide_cursor()
     }
@@ -326,13 +366,15 @@ impl Game<'_> {
 
     /// Offer the actions an actor listens for. Zero without a choice.
     fn choose_verb(&mut self, events: u16) -> Result<u16> {
-        Ok(self.choose_action(events, &[])?.0)
+        Ok(self.choose_action(events, &[], false)?.0)
     }
-    /// The same, with items that work on the actor. Returns an event or an item.
+    /// The same, with items that work on the actor, and Talk in bold if there is
+    /// something new to hear. Returns an event or an item.
     pub(crate) fn choose_action<'a>(
         &mut self,
         events: u16,
         items: &'a [QuickItem],
+        news: bool,
     ) -> Result<(u16, Option<&'a QuickItem>)> {
         // Events, label and the button that picks it directly.
         const VERBS: [(u16, u16, u16); 10] = [
@@ -363,7 +405,11 @@ impl Game<'_> {
             self.set(Field::VerbEvent(i), event);
             self.set(Field::VerbButton(i), button)
         }
-        let mut styles = vec![Style::default(); verbs.len()];
+        let style = |verb: &(u16, u16, u16)| Style {
+            bold: news && verb.0 == 2,
+            text: None,
+        };
+        let mut styles: Vec<_> = verbs.iter().map(style).collect();
         let mut width = 11;
         let items = &items[..items.len().min(ROWS - verbs.len())];
         for (i, item) in items.iter().enumerate() {

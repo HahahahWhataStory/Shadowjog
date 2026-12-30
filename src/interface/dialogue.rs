@@ -3,7 +3,7 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::{Asset, Place};
-use crate::interface::windows::{ListMode, Words};
+use crate::interface::windows::{ListMode, Style, Words};
 use crate::scripts::dispatch::Service;
 use crate::state::{Attribute, Field, KEYWORDS};
 
@@ -39,7 +39,7 @@ pub(crate) fn record(g: &Game, id: u16) -> Place {
 }
 impl Game<'_> {
     // The scan stops at the terminator before comparing the word.
-    fn knows(&mut self, word: u8) -> bool {
+    pub(crate) fn knows(&mut self, word: u8) -> bool {
         (0..LIMIT)
             .map(|p| self.keyword(p))
             .take_while(|&b| b != 255)
@@ -192,17 +192,30 @@ impl Game<'_> {
             Some(_) => g.scripted_reply(id, text, actor, topic),
             None => g.reply(base, text, actor, topic),
         };
+        if borrowed.is_none() {
+            self.hear(id, 0xff)
+        }
         reply(self, 0xff)?;
         for _ in 0..if self.quick_text() { 0 } else { 61 } {
             self.next_vblank()?
         }
+        let mut bold = false;
         loop {
-            let action = self.list(
+            // Talk is bold until the player has heard it.
+            let was_bold = bold;
+            bold = self.host.settings.new_topics && borrowed.is_none() && self.talk_is_new(id);
+            if was_bold && !bold {
+                // Bold letters are wider than what replaces them.
+                self.clear_window(actions)?
+            }
+            let talk = Style { bold, text: None };
+            let action = self.styled_list(
                 ListMode::Plain,
                 (actions, 2, 4),
                 Words::Asset(Asset::ConversationMenu.into()),
                 3,
                 None,
+                vec![Style::default(), talk],
             )?;
             if action == 0xffff {
                 self.set(Field::CloseMenus(0), 0xffff)

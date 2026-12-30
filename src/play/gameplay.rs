@@ -11,27 +11,21 @@ impl Game<'_> {
         if self.get(Field::PointerShape(0)) == 0 {
             return self.drawing_time(158);
         }
-        let pad = (self.get(Field::Held(0)) >> 8) & 15;
-        if pad == 0
-            && let Some([x, y]) = self.host.mouse.target()
-        {
-            self.set(Field::PointerPosition(0), x);
+        let mouse = &self.host.mouse;
+        let walks = mouse.free && mouse.walks;
+        let stick = mouse.stick;
+        let pad = if walks {
+            0
+        } else {
+            (self.get(Field::Held(0)) >> 8) & 15
+        };
+        let still = pad == 0 && stick == [0, 0];
+        if still && let Some((x, y)) = self.host.mouse.target() {
+            self.set_pointer_x(x);
             self.set(Field::PointerPosition(2), y);
         }
-        for (dir, velocity, position, limit) in [
-            (
-                pad,
-                Field::PointerVelocity(0),
-                Field::PointerPosition(0),
-                0xef00,
-            ),
-            (
-                pad >> 2,
-                Field::PointerVelocity(2),
-                Field::PointerPosition(2),
-                0xce00,
-            ),
-        ] {
+        for (axis, dir) in [pad, pad >> 2].into_iter().enumerate() {
+            let velocity = Field::PointerVelocity(2 * axis as u32);
             let v = self.get(velocity) as i16;
             let v = if dir & 1 != 0 {
                 v.max(0).saturating_add(48).min(768)
@@ -41,13 +35,18 @@ impl Game<'_> {
                 0
             };
             self.set(velocity, v as u16);
-            let p = self
-                .get(position)
-                .wrapping_add_signed(v)
-                .clamp(0x300, limit);
-            self.set(position, p)
+            let step = i32::from(v) + i32::from(stick[axis]);
+            if axis == 0 {
+                let [start, end] = self.host.mouse.reach();
+                let x = self.pointer_x() + step;
+                self.set_pointer_x(x.clamp(start << 8, end << 8))
+            } else {
+                let position = Field::PointerPosition(2);
+                let y = i32::from(self.get(position)) + step;
+                self.set(position, y.clamp(0x300, 0xce00) as u16)
+            }
         }
-        if pad == 0 {
+        if still {
             self.point()?
         } else if self.get(Field::Focus(0)) < 0x8000 {
             self.release()?
@@ -112,6 +111,9 @@ impl Game<'_> {
         if actions == 0 && items.is_empty() {
             return Ok(());
         }
+        if self.host.mouse.roams {
+            self.face_cursor(player)?;
+        }
         if buttons & 0x8000 != 0 && !self.world.actions.is_empty() && near {
             let item = self.get(Field::Item(actor));
             if let Some(&(_, _, action)) = self
@@ -131,7 +133,11 @@ impl Game<'_> {
             }
         }
         let event = if buttons & 0x8000 != 0 {
-            let (chosen, item) = self.choose_action(actions, &items)?;
+            let news = self.host.settings.new_topics && actions & 2 != 0 && {
+                let talk = self.get(Field::Conversation(actor));
+                talk != 0 && self.person_is_new(talk)
+            };
+            let (chosen, item) = self.choose_action(actions, &items, news)?;
             if let Some(item) = item {
                 self.hide_cursor()?;
                 self.controller_edges()?;

@@ -243,6 +243,13 @@ impl Devices {
     }
     /// The whole map of a scene, for a wide picture. Without one there is
     /// nothing to show at the sides.
+    pub fn place_pointer(&mut self, x: i32) {
+        self.video.place_pointer(x)
+    }
+    /// Whether a wide picture shows more of the scene at its sides.
+    pub fn sides_visible(&mut self) -> bool {
+        self.video.map().as_ref().is_some_and(|m| !m.covered)
+    }
     pub fn show_map(&mut self, map: Option<Map>) {
         *self.video.map() = map
     }

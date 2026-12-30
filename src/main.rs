@@ -42,6 +42,8 @@ struct Game<'a> {
     in_engine: bool,
     /// Text is being drawn while the clock stands still.
     instant: bool,
+    /// How far the cursor is beside the original's screen, in 1/256 pixels.
+    aside: i32,
     /// Sprites beside the screen, and the place in the list they go before.
     beside: Vec<(u32, devices::picture::Sprite)>,
     scripts: Option<scripts::lua::Scripts>,
@@ -67,6 +69,7 @@ impl<'a> Game<'a> {
             bank: assets::Place::linked(0, 0),
             in_engine: false,
             instant: false,
+            aside: 0,
             beside: vec![],
             scripts: None,
             script_memory: Default::default(),

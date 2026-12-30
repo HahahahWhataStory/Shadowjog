@@ -352,6 +352,10 @@ impl Video {
             }
         }
     }
+    /// The pointer can also be beside the screen, where a byte cannot put it.
+    pub fn place_pointer(&mut self, x: i32) {
+        self.recorder.objects[0].x = x
+    }
     pub fn glyph(&self, dest: u16) -> [u8; 16] {
         std::array::from_fn(|i| self.recorder.sheet[(dest as usize * 2 + i) & 65535])
     }

@@ -2,12 +2,12 @@
 //! Controller of 2026, read directly, and any other pad through DirectInput. A
 //! thread of their own does the reading, as looking for new devices can take
 //! longer than a frame.
-use super::input::State;
+use super::input::{State, further};
 use std::fs::File;
 use std::io::Read;
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
@@ -16,15 +16,33 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::core::{BOOL, GUID, Interface, PCWSTR, Result};
 
 /// Next to the held buttons: the controller is there.
-const CONNECTED: u32 = 1 << 16;
+const CONNECTED: u64 = 1 << 16;
 /// The device can be read. A wireless receiver may have no controller.
-const OPEN: u32 = 1 << 17;
+const OPEN: u64 = 1 << 17;
 const TICK: Duration = Duration::from_millis(4);
 const SCAN: Duration = Duration::from_secs(1);
 
-/// The buttons held on all of these controllers together.
+/// The held buttons in the low bits, and the right stick in the upper half.
+fn pack(state: &State) -> u64 {
+    let [x, y] = [state.right_x, state.right_y].map(|v| u64::from(v as u16));
+    y << 48 | x << 32 | CONNECTED | u64::from(state.buttons())
+}
+fn right(packed: u64) -> [i16; 2] {
+    [(packed >> 32) as i16, (packed >> 48) as i16]
+}
+/// Both together: all buttons, and the stick pushed further.
+fn join(a: u64, b: u64) -> u64 {
+    let stick = if further(right(a), right(b)) == right(a) {
+        a
+    } else {
+        b
+    };
+    stick >> 32 << 32 | u64::from(a as u32 | b as u32)
+}
+
+/// What is held on all of these controllers together.
 pub struct Others {
-    held: Arc<AtomicU32>,
+    held: Arc<AtomicU64>,
     /// Counts the times that the game asked.
     asked: Arc<AtomicU32>,
 }
@@ -50,6 +68,10 @@ impl Others {
         self.asked.fetch_add(1, Relaxed);
         self.held.load(Relaxed) as u16
     }
+    /// Position of the right stick.
+    pub fn right(&self) -> [i16; 2] {
+        right(self.held.load(Relaxed))
+    }
 }
 
 struct Pad {
@@ -60,17 +82,17 @@ struct Pad {
     seen: bool,
 }
 enum Source {
-    Native(Arc<AtomicU32>),
+    Native(Arc<AtomicU64>),
     DirectInput {
         device: IDirectInputDevice8W,
-        /// Whether the stick has been at rest. Until then its position may be
+        /// Whether each stick has been at rest. Until then its position may be
         /// no more than a default, or it is no stick but a throttle.
-        centred: bool,
+        centred: [bool; 2],
     },
 }
 impl Source {
     /// None once the device is gone.
-    fn read(&mut self) -> Option<u32> {
+    fn read(&mut self) -> Option<u64> {
         match self {
             Self::Native(shared) => {
                 let value = shared.load(Relaxed);
@@ -84,17 +106,20 @@ impl Source {
                         poll(device)
                     })
                     .ok()?;
-                *centred |= state.x.abs().max(state.y.abs()) < 8000;
-                if !*centred {
-                    (state.x, state.y) = (0, 0)
+                for (stick, centred) in [&mut state.left, &mut state.right].into_iter().zip(centred)
+                {
+                    *centred |= stick.iter().all(|v| v.abs() < 8000);
+                    if !*centred {
+                        *stick = [0; 2]
+                    }
                 }
-                Some(CONNECTED | u32::from(state.convert().buttons()))
+                Some(pack(&state.convert()))
             }
         }
     }
 }
 
-fn run(window: HWND, out: &AtomicU32, asked: &Arc<AtomicU32>) {
+fn run(window: HWND, out: &AtomicU64, asked: &Arc<AtomicU32>) {
     let input = direct_input()
         .inspect_err(|e| eprintln!("DirectInput: {e}"))
         .ok();
@@ -123,7 +148,7 @@ fn run(window: HWND, out: &AtomicU32, asked: &Arc<AtomicU32>) {
         pads.retain_mut(|pad| match pad.source.read() {
             Some(buttons) => {
                 pad.seen |= buttons & CONNECTED != 0;
-                held |= buttons;
+                held = join(held, buttons);
                 true
             }
             None => {
@@ -281,7 +306,7 @@ fn open(
         path,
         source: Source::DirectInput {
             device,
-            centred: false,
+            centred: [false; 2],
         },
         seen: false,
     }))
@@ -291,23 +316,34 @@ fn open(
 #[repr(C)]
 #[derive(Default)]
 struct Joystick {
-    x: i32,
-    y: i32,
+    left: [i32; 2],
+    right: [i32; 2],
     hat: u32,
     buttons: [u8; 12],
 }
 impl Joystick {
     /// Parts that a pad lacks stay 0.
-    fn objects() -> [DIOBJECTDATAFORMAT; 15] {
+    fn objects() -> [DIOBJECTDATAFORMAT; 17] {
         const OPTIONAL: u32 = 0x8000_0000;
         std::array::from_fn(|i| {
             let (pguid, offset, kind): (*const GUID, _, _) = match i {
-                0 => (&GUID_XAxis, std::mem::offset_of!(Self, x), DIDFT_AXIS),
-                1 => (&GUID_YAxis, std::mem::offset_of!(Self, y), DIDFT_AXIS),
-                2 => (&GUID_POV, std::mem::offset_of!(Self, hat), DIDFT_POV),
+                0 => (&GUID_XAxis, std::mem::offset_of!(Self, left), DIDFT_AXIS),
+                1 => (
+                    &GUID_YAxis,
+                    std::mem::offset_of!(Self, left) + 4,
+                    DIDFT_AXIS,
+                ),
+                // Where most pads have their right stick.
+                2 => (&GUID_ZAxis, std::mem::offset_of!(Self, right), DIDFT_AXIS),
+                3 => (
+                    &GUID_RzAxis,
+                    std::mem::offset_of!(Self, right) + 4,
+                    DIDFT_AXIS,
+                ),
+                4 => (&GUID_POV, std::mem::offset_of!(Self, hat), DIDFT_POV),
                 _ => (
                     std::ptr::null(),
-                    std::mem::offset_of!(Self, buttons) + i - 3,
+                    std::mem::offset_of!(Self, buttons) + i - 5,
                     DIDFT_BUTTON,
                 ),
             };
@@ -343,8 +379,10 @@ impl Joystick {
             buttons,
             left_trigger: if down(6) { 255 } else { 0 },
             right_trigger: if down(7) { 255 } else { 0 },
-            x: axis(self.x),
-            y: -axis(self.y),
+            x: axis(self.left[0]),
+            y: -axis(self.left[1]),
+            right_x: axis(self.right[0]),
+            right_y: -axis(self.right[1]),
             ..Default::default()
         }
     }
@@ -439,7 +477,7 @@ fn native(model: Model, path: &str, asked: Arc<AtomicU32>) -> Option<Source> {
     if input == 0 {
         return None;
     }
-    let shared = Arc::new(AtomicU32::new(OPEN));
+    let shared = Arc::new(AtomicU64::new(OPEN));
     let out = shared.clone();
     let thread = std::thread::Builder::new().name("gamepad".into());
     thread
@@ -453,7 +491,7 @@ fn native(model: Model, path: &str, asked: Arc<AtomicU32>) -> Option<Source> {
                     Model::Steam => decode_steam(report),
                 };
                 if let Some(state) = state {
-                    out.store(OPEN | CONNECTED | u32::from(state.buttons()), Relaxed);
+                    out.store(OPEN | pack(&state), Relaxed);
                     let now = asked.load(Relaxed);
                     if model == Model::Steam
                         && now != last
@@ -529,12 +567,14 @@ fn decode_steam(report: &[u8]) -> Option<State> {
         right_trigger: trigger(8),
         x: short(10),
         y: short(12),
+        right_x: short(14),
+        right_y: short(16),
         ..Default::default()
     })
 }
 
 fn decode_dualsense(report: &[u8]) -> Option<State> {
-    // Places of the stick, the buttons and the triggers.
+    // Places of the sticks, the buttons and the triggers.
     let (stick, keys, triggers) = match (report.first()?, report.len()) {
         // USB.
         (1, 64) => (1, 8, 5),
@@ -544,6 +584,7 @@ fn decode_dualsense(report: &[u8]) -> Option<State> {
         _ => return None,
     };
     let pair = |at: usize| Some([*report.get(at)?, *report.get(at + 1)?]);
+    let [right_x, right_y] = pair(stick + 2)?;
     let ([x, y], [face, rest], [left, right]) = (pair(stick)?, pair(keys)?, pair(triggers)?);
     let mut buttons = hat(u32::from(face & 15));
     for (byte, bit, button) in [
@@ -569,6 +610,8 @@ fn decode_dualsense(report: &[u8]) -> Option<State> {
         right_trigger: right,
         x: axis(x),
         y: -axis(y),
+        right_x: axis(right_x),
+        right_y: -axis(right_y),
         ..Default::default()
     })
 }
@@ -602,6 +645,47 @@ mod tests {
                 && decode_dualsense(&[1, 2]).is_none()
                 && decode_dualsense(&[5; 64]).is_none()
         );
+    }
+    #[test]
+    fn right_sticks() {
+        // Right and up, in each report.
+        let mut usb = [0; 64];
+        usb[..10].copy_from_slice(&[1, 128, 128, 255, 0, 0, 0, 0, 8, 0]);
+        let mut full = [0; 78];
+        full[..11].copy_from_slice(&[0x31, 16, 128, 128, 255, 0, 0, 0, 0, 8, 0]);
+        let mut steam = [0; 54];
+        steam[0] = 0x42;
+        steam[14..18].copy_from_slice(&[0xff, 0x7f, 0xff, 0x7f]);
+        let joystick = Joystick {
+            right: [32767, -32768],
+            hat: u32::MAX,
+            ..Default::default()
+        };
+        for state in [
+            decode_dualsense(&usb).unwrap(),
+            decode_dualsense(&full).unwrap(),
+            decode_steam(&steam).unwrap(),
+            joystick.convert(),
+        ] {
+            assert!(state.right_x > 32000 && state.right_y > 32000);
+            assert_eq!(state.buttons(), 0);
+            let packed = pack(&state);
+            assert_eq!(right(packed), [state.right_x, state.right_y]);
+        }
+        let pad = |right_x, right_y, buttons| {
+            pack(&State {
+                right_x,
+                right_y,
+                buttons,
+                ..Default::default()
+            })
+        };
+        for (a, b) in [
+            (pad(-300, 5, 1), pad(0, 9, 2)),
+            (pad(0, 9, 2), pad(-300, 5, 1)),
+        ] {
+            assert_eq!(join(a, b), pad(-300, 5, 3));
+        }
     }
     #[test]
     fn steam_reports() {
@@ -651,7 +735,12 @@ mod tests {
             if let Some(i) = button {
                 buttons[i] = 0x80
             }
-            let state = Joystick { x, y, hat, buttons };
+            let state = Joystick {
+                left: [x, y],
+                hat,
+                buttons,
+                ..Default::default()
+            };
             state.convert().buttons()
         };
         assert_eq!(pad(0, 0, u32::MAX, None), 0);
