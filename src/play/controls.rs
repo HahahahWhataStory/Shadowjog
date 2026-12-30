@@ -378,6 +378,7 @@ impl Game<'_> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::host::input::Rumble;
     use crate::state::POSITION;
     const RIGHT: u16 = 0x100;
     const LEFT: u16 = 0x200;
@@ -591,8 +592,12 @@ pub(crate) mod tests {
             let flags = g.get(Field::Flags(patron));
             g.set(Field::Flags(patron), flags & !SHOT_AT);
             assert!(g.sight(player, patron).unwrap().is_some());
+            // A pistol, which the player feels.
+            PLAYER.set(&mut g, Stat::Kind, 0);
+            g.host.felt.clear();
             hold(&mut g, A, 4);
             hold(&mut g, 0, 20);
+            assert_eq!(g.host.felt, [Rumble::Shot]);
             assert_ne!(g.get(Field::Flags(patron)) & SHOT_AT, 0);
             assert_eq!(facing(&mut g), if push < 0 { 3 } else { 7 });
             // The next press only counts once the shot is over.

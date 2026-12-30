@@ -2,4 +2,5 @@
 pub(crate) mod dispatch;
 pub(crate) mod lua;
 pub(crate) mod memory;
+mod reload;
 pub(crate) mod tasks;

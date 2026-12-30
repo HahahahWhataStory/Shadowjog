@@ -21,6 +21,7 @@ pub enum Page {
     Mouse,
     Shaders,
     Exit,
+    Report,
 }
 pub struct Menu {
     pub page: Page,
@@ -40,6 +41,28 @@ impl Font {
             letters: (0..128).map(letter).collect(),
             widths: rom.at(Asset::LetterWidths)[..128].to_vec(),
         }
+    }
+    /// Lines that fit into a menu. Long words, such as paths, are cut.
+    pub fn wrap(&self, text: &str) -> Vec<String> {
+        const SPACE: usize = WIDTH - 2 * BORDER - 7 - 9;
+        let mut lines = vec![];
+        for text in text.lines() {
+            let mut line = String::new();
+            for word in text.replace('\t', " ").split_inclusive(' ') {
+                if !line.is_empty() && self.width(&line) + self.width(word.trim_end()) > SPACE {
+                    lines.push(std::mem::take(&mut line))
+                }
+                for c in word.chars() {
+                    line.push(c);
+                    if c != ' ' && self.width(&line) > SPACE {
+                        line.pop();
+                        lines.push(std::mem::replace(&mut line, c.into()))
+                    }
+                }
+            }
+            lines.push(line)
+        }
+        lines
     }
     fn width(&self, text: &str) -> usize {
         let known = text.bytes().filter(u8::is_ascii);
@@ -162,6 +185,19 @@ pub fn paint(
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn long_messages_wrap() {
+        let font = Font::new(crate::test_assets());
+        let path = "W".repeat(99);
+        let text = format!("{path}.lua:3: 'end' expected near the end of the file\nsecond");
+        let lines = font.wrap(&text);
+        assert!(lines.len() > 4 && lines.last().unwrap() == "second");
+        assert_eq!(lines.concat(), text.replace('\n', ""));
+        for line in lines {
+            assert!(font.width(line.trim_end()) <= WIDTH - 2 * BORDER - 16)
+        }
+    }
     #[test]
     #[ignore = "needs ROM assets"]
     fn long_lists_and_long_names_fit() {

@@ -247,6 +247,9 @@ impl Game<'_> {
             self.load_scene(next)?;
             return Ok(true);
         }
+        if self.host.reload_requested() && self.reload_scripts()? {
+            return Ok(true);
+        }
         if self.host.debug_key() && self.debug_menu()? {
             return self.change_scene();
         }

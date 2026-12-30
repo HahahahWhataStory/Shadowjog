@@ -830,6 +830,7 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::input::Rumble;
 
     #[test]
     #[ignore = "needs ROM assets"]
@@ -859,6 +860,33 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn only_the_player_feels_hits() {
+        let mut g = crate::play::controls::tests::club();
+        let mut settings = g.host.settings;
+        let player = g.get(Field::Player(0)) as u32;
+        let other = (0..88)
+            .step_by(2)
+            .find(|&a| a != player && g.get(Field::Kind(a)) < 0x8000)
+            .unwrap();
+        g.host.felt.clear();
+        for (rumble, actor, felt) in [
+            (true, player, 1),
+            (true, other, 1),
+            (false, player, 1),
+            (true, player, 2),
+        ] {
+            settings.rumble = rumble;
+            g.host.set(settings).unwrap();
+            let flags = g.get(Field::Flags(actor));
+            g.set(Field::Flags(actor), flags | 0x2000);
+            g.set(Field::Armor(actor), 50);
+            g.damage(actor, 20, NONE).unwrap();
+            assert_eq!(g.host.felt.len(), felt);
+        }
+        assert!(g.host.felt.iter().all(|&f| f == Rumble::Hit));
+    }
     #[test]
     #[ignore = "needs ROM assets"]
     fn damage_cheats() {

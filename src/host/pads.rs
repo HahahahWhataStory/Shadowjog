@@ -3,8 +3,8 @@
 //! thread of their own does the reading, as looking for new devices can take
 //! longer than a frame.
 use super::input::{State, further};
-use std::fs::File;
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -45,6 +45,8 @@ pub struct Others {
     held: Arc<AtomicU64>,
     /// Counts the times that the game asked.
     asked: Arc<AtomicU32>,
+    /// Strength of the light motor, and of the heavy one in the upper half.
+    motors: Arc<AtomicU32>,
 }
 impl Others {
     /// DirectInput wants a window of this process.
@@ -52,11 +54,13 @@ impl Others {
         let others = Self {
             held: Default::default(),
             asked: Default::default(),
+            motors: Default::default(),
         };
         let (held, asked) = (others.held.clone(), others.asked.clone());
+        let motors = others.motors.clone();
         let window = window as isize;
         let thread = std::thread::Builder::new().name("gamepads".into());
-        if let Err(e) = thread.spawn(move || run(HWND(window as _), &held, &asked)) {
+        if let Err(e) = thread.spawn(move || run(HWND(window as _), &held, &asked, &motors)) {
             eprintln!("Gamepads: {e}")
         }
         others
@@ -67,6 +71,12 @@ impl Others {
     pub fn held(&self) -> u16 {
         self.asked.fetch_add(1, Relaxed);
         self.held.load(Relaxed) as u16
+    }
+    /// The heavy and the light motor, until told otherwise. Pads on DirectInput
+    /// stay still.
+    pub fn rumble(&self, [heavy, light]: [u16; 2]) {
+        self.motors
+            .store(u32::from(heavy) << 16 | u32::from(light), Relaxed)
     }
     /// Position of the right stick.
     pub fn right(&self) -> [i16; 2] {
@@ -119,7 +129,7 @@ impl Source {
     }
 }
 
-fn run(window: HWND, out: &AtomicU64, asked: &Arc<AtomicU32>) {
+fn run(window: HWND, out: &AtomicU64, asked: &Arc<AtomicU32>, motors: &Arc<AtomicU32>) {
     let input = direct_input()
         .inspect_err(|e| eprintln!("DirectInput: {e}"))
         .ok();
@@ -138,7 +148,7 @@ fn run(window: HWND, out: &AtomicU64, asked: &Arc<AtomicU32>) {
             }
             if looks > 0 {
                 looks -= 1;
-                find_native(&attached, asked, &mut pads);
+                find_native(&attached, asked, motors, &mut pads);
                 if let Some(input) = &input {
                     find(input, window, &mut pads)
                 }
@@ -436,11 +446,16 @@ impl Model {
 }
 
 /// Pads that cannot be opened here are left to DirectInput.
-fn find_native(paths: &[String], asked: &Arc<AtomicU32>, pads: &mut Vec<Pad>) {
+fn find_native(
+    paths: &[String],
+    asked: &Arc<AtomicU32>,
+    motors: &Arc<AtomicU32>,
+    pads: &mut Vec<Pad>,
+) {
     for path in paths {
         if let Some(model) = Model::of(path)
             && !pads.iter().any(|p| p.path == *path)
-            && let Some(source) = native(model, path, asked.clone())
+            && let Some(source) = native(model, path, asked.clone(), motors.clone())
         {
             pads.push(Pad {
                 path: path.clone(),
@@ -451,8 +466,8 @@ fn find_native(paths: &[String], asked: &Arc<AtomicU32>, pads: &mut Vec<Pad>) {
     }
 }
 
-/// Sizes of the input and feature reports.
-fn report_sizes(file: &File) -> Option<[usize; 2]> {
+/// Sizes of the input, output and feature reports.
+fn report_sizes(file: &File) -> Option<[usize; 3]> {
     let mut data = PHIDP_PREPARSED_DATA::default();
     let mut caps = HIDP_CAPS::default();
     // SAFETY: the handle is open, and the data is freed once, after its use.
@@ -464,16 +479,25 @@ fn report_sizes(file: &File) -> Option<[usize; 2]> {
         HidD_FreePreparsedData(data);
         status
     };
-    (status == HIDP_STATUS_SUCCESS)
-        .then_some([caps.InputReportByteLength, caps.FeatureReportByteLength].map(usize::from))
+    let sizes = [
+        caps.InputReportByteLength,
+        caps.OutputReportByteLength,
+        caps.FeatureReportByteLength,
+    ];
+    (status == HIDP_STATUS_SUCCESS).then_some(sizes.map(usize::from))
 }
 
 /// A read waits for the next report, so each pad gets a thread. It ends with
 /// the first error, when the pad is gone.
-fn native(model: Model, path: &str, asked: Arc<AtomicU32>) -> Option<Source> {
+fn native(
+    model: Model,
+    path: &str,
+    asked: Arc<AtomicU32>,
+    motors: Arc<AtomicU32>,
+) -> Option<Source> {
     // Windows keeps the keyboard and mouse of a Steam Controller to itself.
     let mut file = File::open(path).ok()?;
-    let [input, feature] = report_sizes(&file)?;
+    let [input, output, feature] = report_sizes(&file)?;
     if input == 0 {
         return None;
     }
@@ -509,6 +533,21 @@ fn native(model: Model, path: &str, asked: Arc<AtomicU32>) -> Option<Source> {
             out.store(0, Relaxed)
         })
         .ok()?;
+    let kind = match model {
+        Model::Steam => Motors::Steam,
+        Model::DualSense => Motors::DualSense {
+            cable: input == 64,
+            edge: path.contains("0df2"),
+        },
+    };
+    // Not every pad lets itself be written to. It then only does not rumble.
+    if let Ok(file) = OpenOptions::new().write(true).open(path) {
+        let pad = shared.clone();
+        let thread = std::thread::Builder::new().name("rumble".into());
+        if let Err(e) = thread.spawn(move || drive(file, kind, output, &pad, &motors)) {
+            eprintln!("Rumble: {e}")
+        }
+    }
     Some(Source::Native(shared))
 }
 
@@ -529,6 +568,69 @@ fn silence(file: &File, size: usize) {
             report.len() as u32,
         )
     };
+}
+
+#[derive(Clone, Copy)]
+enum Motors {
+    Steam,
+    DualSense { cable: bool, edge: bool },
+}
+/// A Steam Controller stops by itself after about 50 ms.
+const RESEND: Duration = Duration::from_millis(40);
+
+/// Pass on what the motors should do, for as long as the pad is there. Writing
+/// can take a while, so it must not hold up the reading.
+fn drive(mut file: File, kind: Motors, size: usize, pad: &AtomicU64, motors: &AtomicU32) {
+    let (mut last, mut sent, mut failed) = (0, Instant::now(), false);
+    while pad.load(Relaxed) & OPEN != 0 {
+        let now = motors.load(Relaxed);
+        let again = failed || matches!(kind, Motors::Steam) && now != 0;
+        if now != last || again && sent.elapsed() >= RESEND {
+            let mut report = kind.report([(now >> 16) as u16, now as u16]);
+            // Windows wants the size of the longest report.
+            report.resize(report.len().max(size), 0);
+            failed = file.write_all(&report).is_err();
+            (last, sent) = (now, Instant::now())
+        }
+        std::thread::sleep(TICK)
+    }
+}
+impl Motors {
+    /// As in the drivers of SDL.
+    fn report(self, [heavy, light]: [u16; 2]) -> Vec<u8> {
+        match self {
+            Self::Steam => {
+                let ([a, b], [c, d]) = (heavy.to_le_bytes(), light.to_le_bytes());
+                vec![0x80, 0, 0, 0, a, b, 0, c, d, 0]
+            }
+            Self::DualSense { cable, edge } => {
+                let mut report = if cable { vec![2] } else { vec![0x31, 0, 0x10] };
+                let start = report.len();
+                report.resize(if cable { 48 } else { 74 }, 0);
+                // Motors in place of sound. The older way, which every DualSense
+                // knows, is twice as strong.
+                let (flags, shift) = if edge { (2, 8) } else { (3, 9) };
+                report[start] = flags;
+                report[start + 2] = (light >> shift) as u8;
+                report[start + 3] = (heavy >> shift) as u8;
+                if edge {
+                    report[start + 38] = 4
+                }
+                if !cable {
+                    let sum = crc32([0xa2].iter().chain(&report));
+                    report.extend(sum.to_le_bytes())
+                }
+                report
+            }
+        }
+    }
+}
+fn crc32<'a>(bytes: impl Iterator<Item = &'a u8>) -> u32 {
+    !bytes.fold(u32::MAX, |sum, &byte| {
+        (0..8).fold(sum ^ u32::from(byte), |sum, _| {
+            sum >> 1 ^ if sum & 1 != 0 { 0xedb8_8320 } else { 0 }
+        })
+    })
 }
 
 /// The layout is that of TritonMTUNoQuat_t in SDL. The reports by cable, by
@@ -712,6 +814,23 @@ mod tests {
         assert_eq!(all, 0xf3ff);
         assert_eq!(report(0x43, u32::MAX, [0; 4]), None);
         assert!(decode_steam(&[]).is_none() && decode_steam(&[0x42; 17]).is_none());
+    }
+    #[test]
+    fn rumble_reports() {
+        assert_eq!(crc32(b"123456789".iter()), 0xcbf4_3926);
+        let motors = [0x8001, 0x4002];
+        let steam = Motors::Steam.report(motors);
+        assert_eq!(steam, [0x80, 0, 0, 0, 1, 0x80, 0, 2, 0x40, 0]);
+        let sense = |cable, edge| Motors::DualSense { cable, edge }.report(motors);
+        let usb = sense(true, false);
+        assert_eq!((usb.len(), &usb[..5]), (48, &[2, 3, 0, 0x20, 0x40][..]));
+        let edge = sense(true, true);
+        assert_eq!((&edge[..5], edge[39]), (&[2, 2, 0, 0x40, 0x80][..], 4));
+        let air = sense(false, false);
+        assert_eq!(air.len(), 78);
+        assert_eq!(air[..7], [0x31, 0, 0x10, 3, 0, 0x20, 0x40]);
+        // The sum over a message and its own sum is always the same.
+        assert_eq!(crc32([0xa2].iter().chain(&air)), 0x2144_df1c);
     }
     #[test]
     fn models() {

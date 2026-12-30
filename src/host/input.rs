@@ -373,6 +373,23 @@ pub(super) fn further(a: [i16; 2], b: [i16; 2]) -> [i16; 2] {
     if length(b) > length(a) { b } else { a }
 }
 
+/// What the player feels in the controller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rumble {
+    Shot,
+    Hit,
+}
+impl Rumble {
+    const ALL: [Self; 2] = [Self::Shot, Self::Hit];
+    /// Strength of the heavy and the light motor, and for how long.
+    fn pulse(self) -> ([u16; 2], Duration) {
+        match self {
+            Self::Shot => ([0x3000, 0xa000], Duration::from_millis(100)),
+            Self::Hit => ([0xc000, 0x6000], Duration::from_millis(220)),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Pads {
     slots: u8,
@@ -382,8 +399,51 @@ pub struct Pads {
     pub held: u16,
     /// Position of the right stick.
     right: [i16; 2],
+    /// When each kind of rumble ends.
+    rumbles: [Option<Instant>; Rumble::ALL.len()],
+    /// What the motors were last told.
+    motors: [u16; 2],
+}
+impl Drop for Pads {
+    fn drop(&mut self) {
+        if self.motors != [0; 2] {
+            self.shake(false);
+            // Other threads pass it on, and end with the program.
+            std::thread::sleep(Duration::from_millis(30))
+        }
+    }
 }
 impl Pads {
+    pub fn rumble(&mut self, kind: Rumble) {
+        self.rumbles[kind as usize] = Some(Instant::now() + kind.pulse().1)
+    }
+    /// The strongest of what goes on at this time.
+    fn strength(&self, now: Instant) -> [u16; 2] {
+        Rumble::ALL
+            .into_iter()
+            .filter(|&kind| self.rumbles[kind as usize].is_some_and(|end| now < end))
+            .map(|kind| kind.pulse().0)
+            .fold([0; 2], |[a, b], [c, d]| [a.max(c), b.max(d)])
+    }
+    /// Start and stop the motors. To be called in every frame. If rumble is not
+    /// allowed, what goes on is forgotten.
+    pub fn shake(&mut self, allowed: bool) {
+        if !allowed {
+            self.rumbles = Default::default()
+        }
+        let motors = self.strength(Instant::now());
+        if motors == self.motors {
+            return;
+        }
+        self.motors = motors;
+        for slot in (0..4).filter(|slot| self.slots & (1 << slot) != 0) {
+            shake(slot, motors)
+        }
+        #[cfg(windows)]
+        if let Some(others) = &self.others {
+            others.rumble(motors)
+        }
+    }
     pub fn cursor_speed(&self) -> [i16; 2] {
         cursor_speed(self.right)
     }
@@ -443,6 +503,18 @@ fn read(index: u32) -> Option<State> {
 fn read(_: u32) -> Option<State> {
     None
 }
+#[cfg(windows)]
+fn shake(index: u32, motors: [u16; 2]) {
+    #[link(name = "Xinput9_1_0")]
+    unsafe extern "system" {
+        fn XInputSetState(index: u32, motors: *const [u16; 2]) -> u32;
+    }
+    // SAFETY: XINPUT_VIBRATION is the speed of the left and the right motor. It
+    // is only read. For a pad that is gone, the call fails.
+    unsafe { XInputSetState(index, &motors) };
+}
+#[cfg(not(windows))]
+fn shake(_: u32, _: [u16; 2]) {}
 
 #[derive(Default)]
 pub struct Mouse {
@@ -818,6 +890,23 @@ mod tests {
         assert!(m.always_out() && m.walks);
         m.leave();
         assert!(!m.always_out());
+    }
+    #[test]
+    fn rumble_ends_and_the_stronger_wins() {
+        let mut pads = Pads::default();
+        assert_eq!(pads.strength(Instant::now()), [0; 2]);
+        pads.rumble(Rumble::Hit);
+        pads.rumble(Rumble::Shot);
+        let now = Instant::now();
+        assert_eq!(pads.strength(now), [0xc000, 0xa000]);
+        let later = now + Duration::from_millis(150);
+        assert_eq!(pads.strength(later), [0xc000, 0x6000]);
+        assert_eq!(pads.strength(now + Duration::from_secs(1)), [0; 2]);
+        pads.shake(true);
+        assert_eq!(pads.motors, [0xc000, 0xa000]);
+        pads.shake(false);
+        assert_eq!(pads.motors, [0; 2]);
+        assert_eq!(pads.strength(now), [0; 2]);
     }
     #[test]
     fn right_stick_speed() {

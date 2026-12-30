@@ -48,6 +48,8 @@ struct Game<'a> {
     beside: Vec<(u32, devices::picture::Sprite)>,
     scripts: Option<scripts::lua::Scripts>,
     script_memory: scripts::memory::ScriptMemory,
+    /// The mod folder that was asked for.
+    mods: Option<std::path::PathBuf>,
     levels: Option<std::path::PathBuf>,
     patches: std::path::PathBuf,
     active_map: Option<assets::patches::Document>,
@@ -73,6 +75,7 @@ impl<'a> Game<'a> {
             beside: vec![],
             scripts: None,
             script_memory: Default::default(),
+            mods: None,
             levels: None,
             patches: "patches".into(),
             active_map: None,
@@ -345,14 +348,8 @@ fn start() -> Result {
     let mut game = Game::new(&bytes, devices, host);
     game.levels = level_dir;
     game.patches = value("--patches=").unwrap_or("patches").into();
-    let scripts_dir = assets.join("scripts");
-    let scripts = scripts::lua::Scripts::load(
-        Assets(&bytes),
-        &scripts_dir,
-        value("--mods=")
-            .or(std::path::Path::new("mods").is_dir().then_some("mods"))
-            .map(std::path::Path::new),
-    )?;
+    game.mods = value("--mods=").map(Into::into);
+    let scripts = game.load_scripts()?;
     println!("{} Lua scripts", scripts.len());
     game.scripts = Some(scripts);
     // Report an engine error only after the save file has been written.

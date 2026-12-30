@@ -32,17 +32,19 @@ pub const KEYS: [(Key, &str); 12] = [
 const SETTINGS: u16 = 1;
 const DEBUG: u16 = 2;
 const SHADERS: u16 = 4;
-const MENU_BITS: u16 = SETTINGS | DEBUG | SHADERS;
-/// Keys of the port's menus, with their names in --input and bits that the
+const RELOAD: u16 = 8;
+const MENU_BITS: u16 = SETTINGS | DEBUG | SHADERS | RELOAD;
+/// Keys of the port's menus and for loading the scripts again, with their names in --input and bits that the
 /// controller does not use.
-pub const MENUS: [(Key, &str, u16); 3] = [
+pub const MENUS: [(Key, &str, u16); 4] = [
     (Key::F1, "Settings", SETTINGS),
     (Key::F2, "Debug", DEBUG),
     (Key::F3, "Shaders", SHADERS),
+    (Key::F5, "Reload", RELOAD),
 ];
-/// Frames for which a press of the debug key waits for the game to look.
+/// Frames for which a press of the debug or reload key waits for the game to look.
 const PATIENCE: usize = 15;
-const TITLE: &str = "Shadowjog  |  F1: Port Options   F11: fullscreen   F2: debug   F3: shaders   F8: map editor   Tab: fast   Esc: exit";
+const TITLE: &str = "Shadowjog  |  F1: Port Options   F11: fullscreen   F2: debug   F3: shaders   F5: reload scripts   F8: map editor   Tab: fast   Esc: exit";
 
 /// Let the window have as many pixels as it covers. Otherwise Windows stretches
 /// the picture afterwards.
@@ -247,6 +249,8 @@ pub struct Settings {
     pub quick_items: bool,
     pub fullscreen: bool,
     pub gamepad: bool,
+    /// Controllers rumble when the player shoots or is hit.
+    pub rumble: bool,
     /// The right stick moves the cursor, and the player walks meanwhile.
     pub stick_cursor: bool,
     /// The hand stays out while the mouse is in use.
@@ -262,6 +266,7 @@ impl Default for Settings {
             quick_items: false,
             fullscreen: false,
             gamepad: true,
+            rumble: true,
             stick_cursor: false,
             mouse_cursor: true,
             bindings: Default::default(),
@@ -284,6 +289,7 @@ impl Settings {
             quick_items: value("quick_items").as_deref() == Some("on"),
             fullscreen: value("display").as_deref() == Some("borderless"),
             gamepad: value("gamepad").as_deref() != Some("off"),
+            rumble: value("rumble").as_deref() != Some("off"),
             stick_cursor: value("stick_cursor").as_deref() == Some("on"),
             mouse_cursor: value("mouse_cursor").as_deref() != Some("click"),
             bindings: Default::default(),
@@ -306,8 +312,9 @@ impl Settings {
         };
         let on = |b| if b { "on" } else { "off" };
         lines += &format!(
-            "display={display}\ngamepad={}\nstick_cursor={}\nnew_topics={}\nquick_items={}\n",
+            "display={display}\ngamepad={}\nrumble={}\nstick_cursor={}\nnew_topics={}\nquick_items={}\n",
             on(self.gamepad),
+            on(self.rumble),
             on(self.stick_cursor),
             on(self.new_topics),
             on(self.quick_items)
@@ -330,6 +337,7 @@ impl Page {
             Self::Mouse => "Mouse bindings",
             Self::Shaders => "Shaders",
             Self::Exit => "Exit game",
+            Self::Report => "Scripts not reloaded",
         }
     }
 }
@@ -370,6 +378,11 @@ pub struct Host {
     /// When the debug key was pressed.
     debug_pressed: Option<usize>,
     editor_pressed: Option<usize>,
+    reload_pressed: Option<usize>,
+    /// What went wrong, for its page.
+    report: Vec<String>,
+    #[cfg(test)]
+    pub felt: Vec<input::Rumble>,
     pub settings: Settings,
     pub mouse: input::Mouse,
     pads: input::Pads,
@@ -443,6 +456,10 @@ impl Host {
             exit: false,
             debug_pressed: None,
             editor_pressed: None,
+            reload_pressed: None,
+            report: vec![],
+            #[cfg(test)]
+            felt: vec![],
             settings: Settings::default(),
             mouse: Default::default(),
             pads: Default::default(),
@@ -473,7 +490,29 @@ impl Host {
             .take()
             .is_some_and(|at| self.frame - at <= PATIENCE)
     }
+    pub fn reload_requested(&mut self) -> bool {
+        self.reload_pressed
+            .take()
+            .is_some_and(|at| self.frame - at <= PATIENCE)
+    }
+    /// Stop the game and show why the scripts could not be loaded.
+    pub fn report(&mut self, problem: &str) {
+        self.report = match &self.font {
+            Some(font) => font.wrap(problem),
+            None => vec![],
+        };
+        self.open_menu(Page::Report)
+    }
+    /// Let the player feel something, if there is a controller for it.
+    pub fn rumble(&mut self, kind: input::Rumble) {
+        if self.settings.rumble {
+            #[cfg(test)]
+            self.felt.push(kind);
+            self.pads.rumble(kind)
+        }
+    }
     pub fn pause_for_editor(&mut self) {
+        self.pads.shake(false);
         if self.mouse_hidden
             && let Some(w) = &mut self.window
         {
@@ -488,6 +527,8 @@ impl Host {
         self.deadline = Instant::now();
         self.escape_held = true;
         self.kept = u16::MAX;
+        // F5 also ends the world editor.
+        self.down = u16::MAX;
     }
     /// Change the window's title, or put the usual one back.
     pub fn title(&mut self, title: Option<String>) {
@@ -677,6 +718,7 @@ impl Host {
                     }
                     .into(),
                 ),
+                ("Rumble".into(), on(s.rumble)),
                 ("Right stick cursor".into(), on(s.stick_cursor)),
                 (
                     "Mouse cursor".into(),
@@ -731,6 +773,10 @@ impl Host {
                 rows.push(("Back".into(), String::new()));
                 rows
             }
+            Page::Report => {
+                let lines = self.report.iter();
+                lines.map(|l| (l.clone(), String::new())).collect()
+            }
             Page::Exit => vec![
                 ("Exit".into(), String::new()),
                 ("Cancel".into(), String::new()),
@@ -757,9 +803,9 @@ impl Host {
                 self.menu = Some(Menu {
                     page: Page::Settings,
                     row: match page {
-                        Page::Keyboard => 8,
-                        Page::Gamepad => 9,
-                        _ => 10,
+                        Page::Keyboard => 9,
+                        Page::Gamepad => 10,
+                        _ => 11,
                     },
                     note: String::new(),
                 })
@@ -791,7 +837,7 @@ impl Host {
             menu.note.clear();
             return;
         }
-        let sideways = matches!((page, row), (Page::Settings, 0..=7) | (Page::Keyboard, 0));
+        let sideways = matches!((page, row), (Page::Settings, 0..=8) | (Page::Keyboard, 0));
         if row >= rows.len() || (edge & 0xd0c0 == 0 && !(sideways && edge & 0x300 != 0)) {
             return;
         }
@@ -856,6 +902,10 @@ impl Host {
             (Page::Settings, 4) => self.set_fullscreen(!self.settings.fullscreen)?,
             (Page::Settings, 5) => self.settings.gamepad ^= true,
             (Page::Settings, 6) => {
+                self.settings.rumble ^= true;
+                println!("{:5} Rumble: {}", self.time(), self.settings.rumble)
+            }
+            (Page::Settings, 7) => {
                 self.settings.stick_cursor ^= true;
                 println!(
                     "{:5} Right stick cursor: {}",
@@ -863,7 +913,7 @@ impl Host {
                     self.settings.stick_cursor
                 )
             }
-            (Page::Settings, 7) => {
+            (Page::Settings, 8) => {
                 self.settings.mouse_cursor ^= true;
                 println!(
                     "{:5} Mouse cursor always: {}",
@@ -871,8 +921,8 @@ impl Host {
                     self.settings.mouse_cursor
                 )
             }
-            (Page::Settings, 8..=10) => {
-                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 8]);
+            (Page::Settings, 9..=11) => {
+                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 9]);
                 return Ok(());
             }
             (Page::Keyboard, 1..=12) | (Page::Gamepad, 0..=11) | (Page::Mouse, 0..=2) => {
@@ -940,6 +990,7 @@ impl Host {
         let (menu, font) = (self.menu.as_ref()?, self.font.as_ref()?);
         let rows = self.menu_rows(menu.page);
         let help = match (menu.page, rows.is_empty()) {
+            (Page::Report, _) => "Confirm to go on",
             (_, true) => "Shaders need a graphics card.",
             (Page::Keyboard, _) if self.binding.is_some() => "Press a key    Esc cancel",
             (Page::Gamepad, _) if self.binding.is_some() => "Press pad button   Esc cancel",
@@ -1079,8 +1130,11 @@ impl Host {
                 w.set_cursor_visibility(!hidden);
                 self.mouse_hidden = hidden;
             }
+            let rumble = active && self.settings.gamepad && self.settings.rumble;
+            self.pads.shake(rumble && self.menu.is_none());
             for (key, _, bit) in MENUS {
-                if w.is_key_down(key) {
+                // F5 can be bound to a button of the game, which then has it.
+                if w.is_key_down(key) && !self.settings.bindings.keys.contains(&key) {
                     down |= bit
                 }
             }
@@ -1132,6 +1186,9 @@ impl Host {
         if edge & DEBUG != 0 {
             self.menu = None;
             self.debug_pressed = Some(self.frame)
+        }
+        if edge & RELOAD != 0 && self.menu.is_none() {
+            self.reload_pressed = Some(self.frame)
         }
         for (bit, page) in [(SETTINGS, Page::Settings), (SHADERS, Page::Shaders)] {
             if edge & bit != 0 {
@@ -1228,7 +1285,7 @@ mod tests {
     fn port_options_capture_and_reset() {
         let mut h = Host::new(true, true, 100).unwrap();
         h.port_options();
-        for row in 2..=8 {
+        for row in 2..=9 {
             h.choose(Page::Settings, row, "").unwrap();
         }
         h.open_menu(Page::Keyboard);
@@ -1238,12 +1295,12 @@ mod tests {
         assert!(h.binding.is_none());
         assert_eq!(h.settings.bindings.keys[0], Key::K);
         h.back();
-        h.choose(Page::Settings, 9, "").unwrap();
+        h.choose(Page::Settings, 10, "").unwrap();
         h.choose(Page::Gamepad, 0, "").unwrap();
         h.bind(None, 1 << 11, false);
         assert_eq!(h.settings.bindings.pad[0], 11);
         h.back();
-        h.choose(Page::Settings, 10, "").unwrap();
+        h.choose(Page::Settings, 11, "").unwrap();
         h.choose(Page::Mouse, 0, "").unwrap();
         h.bind(None, 0, false);
         assert!(h.binding.is_some());
@@ -1256,6 +1313,7 @@ mod tests {
         assert_eq!(h.settings.bindings.mouse, [0, 1, 2]);
         assert_eq!(h.settings.bindings.pad[0], 11);
         assert!(h.settings.fullscreen && !h.settings.gamepad && !h.settings.mouse_cursor);
+        assert!(!h.settings.rumble);
         assert!(h.settings.new_topics && h.settings.quick_items && h.settings.stick_cursor);
         assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         h.choose(Page::Gamepad, 12, "").unwrap();
@@ -1274,7 +1332,7 @@ mod tests {
             assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         }
         h.choose(Page::Keyboard, 13, "").unwrap();
-        assert!(h.menu.as_ref().is_some_and(|m| m.row == 8));
+        assert!(h.menu.as_ref().is_some_and(|m| m.row == 9));
     }
     #[test]
     fn exit_asks_first() {

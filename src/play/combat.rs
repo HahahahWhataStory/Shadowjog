@@ -3,6 +3,7 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::Asset;
+use crate::host::input::Rumble;
 use crate::scripts::dispatch::Service;
 use crate::state::roster::{Member, Sheet, Stat};
 use crate::state::tables::GROUPS;
@@ -307,6 +308,7 @@ impl Game<'_> {
             self.spawn_flash(0xe7, at, 0x80, pose)?
         }
         if target as u16 == self.get(Field::Player(0)) {
+            self.host.rumble(Rumble::Hit);
             self.sound_effect(0x20, 255, target as u16, 7)?;
             self.set(Field::HitTicks(0), 11);
             self.draw_windows()?
@@ -464,6 +466,10 @@ impl Game<'_> {
         };
         if entry != Service::Shoot {
             self.draw_weapon(shooter as u32)?;
+            // Blades and what is thrown do not recoil.
+            if player && matches!(self.get(WEAPON), 0..=3 | 6) {
+                self.host.rumble(Rumble::Shot)
+            }
         } else {
             if aim >= 0x8000 {
                 return Ok(0);
