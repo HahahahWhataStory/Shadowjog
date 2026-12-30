@@ -1,0 +1,10 @@
+/assets/
+/target/
+/*.sfc
+/*.srm
+/*.cfg
+/*.save
+/*.exe
+!/Cargo.lock
+/*.log
+__pycache__/

@@ -1,0 +1,517 @@
+//! Physical inputs mapped to the twelve game buttons in host::KEYS order.
+use crate::devices::picture::{HEIGHT, MARGIN, WIDTH};
+use crate::host::KEYS;
+use minifb::{Key, MouseButton, MouseMode, Window};
+use std::time::{Duration, Instant};
+
+pub const BUTTONS: [&str; 16] = [
+    "D-pad up",
+    "D-pad down",
+    "D-pad left",
+    "D-pad right",
+    "Start",
+    "Back",
+    "Left stick",
+    "Right stick",
+    "LB",
+    "RB",
+    "LT",
+    "RT",
+    "A",
+    "B",
+    "X",
+    "Y",
+];
+pub const MOUSE_ACTIONS: [&str; 3] = ["Hand", "Weapon", "Magic"];
+pub const MOUSE_BUTTONS: [&str; 3] = ["Left", "Right", "Middle"];
+const DEFAULT_PAD: [usize; 12] = [12, 14, 5, 4, 0, 1, 2, 3, 13, 15, 8, 9];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bindings {
+    pub keys: [Key; 12],
+    pub pad: [usize; 12],
+    pub mouse: [usize; 3],
+}
+impl Default for Bindings {
+    fn default() -> Self {
+        Self {
+            keys: KEYS.map(|(k, _)| k),
+            pad: DEFAULT_PAD,
+            mouse: [0, 1, 2],
+        }
+    }
+}
+
+pub fn assign<T: Copy + PartialEq>(keys: &mut [T], row: usize, key: T) {
+    if let Some(i) = keys.iter().position(|k| *k == key) {
+        keys.swap(row, i)
+    } else {
+        keys[row] = key
+    }
+}
+
+// Only offer keys which can also be loaded from the settings file.
+pub fn keys() -> &'static [Key] {
+    use Key::*;
+    &[
+        Key0,
+        Key1,
+        Key2,
+        Key3,
+        Key4,
+        Key5,
+        Key6,
+        Key7,
+        Key8,
+        Key9,
+        A,
+        B,
+        C,
+        D,
+        E,
+        F,
+        G,
+        H,
+        I,
+        J,
+        K,
+        L,
+        M,
+        N,
+        O,
+        P,
+        Q,
+        R,
+        S,
+        T,
+        U,
+        V,
+        W,
+        X,
+        Y,
+        Z,
+        F4,
+        F5,
+        F6,
+        F7,
+        F9,
+        F10,
+        F12,
+        Down,
+        Left,
+        Right,
+        Up,
+        Apostrophe,
+        Backquote,
+        Backslash,
+        Comma,
+        Equal,
+        LeftBracket,
+        Minus,
+        Period,
+        RightBracket,
+        Semicolon,
+        Slash,
+        Backspace,
+        Delete,
+        End,
+        Enter,
+        Home,
+        Insert,
+        PageDown,
+        PageUp,
+        Space,
+        LeftShift,
+        RightShift,
+        LeftCtrl,
+        RightCtrl,
+        NumPad0,
+        NumPad1,
+        NumPad2,
+        NumPad3,
+        NumPad4,
+        NumPad5,
+        NumPad6,
+        NumPad7,
+        NumPad8,
+        NumPad9,
+        NumPadDot,
+        NumPadSlash,
+        NumPadAsterisk,
+        NumPadMinus,
+        NumPadPlus,
+        NumPadEnter,
+    ]
+}
+impl Bindings {
+    pub fn load(&mut self, text: &str) {
+        for line in text.lines() {
+            let Some((name, value)) = line.split_once('=') else {
+                continue;
+            };
+            let Some((device, action)) = name.trim().split_once('.') else {
+                continue;
+            };
+            if device == "mouse" {
+                if let Some(row) = MOUSE_ACTIONS.iter().position(|&a| a == action)
+                    && let Some(i) = MOUSE_BUTTONS.iter().position(|&b| b == value.trim())
+                {
+                    assign(&mut self.mouse, row, i);
+                }
+                continue;
+            }
+            let Some(row) = KEYS.iter().position(|k| k.1 == action) else {
+                continue;
+            };
+            match device {
+                "key" => {
+                    if let Some(&k) = keys().iter().find(|k| format!("{k:?}") == value.trim()) {
+                        assign(&mut self.keys, row, k)
+                    }
+                }
+                "pad" => {
+                    if let Some(i) = BUTTONS.iter().position(|b| *b == value.trim()) {
+                        assign(&mut self.pad, row, i)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    pub fn write(&self, out: &mut String) {
+        use std::fmt::Write;
+        for (action, button) in MOUSE_ACTIONS.into_iter().zip(self.mouse) {
+            writeln!(out, "mouse.{action}={}", MOUSE_BUTTONS[button]).unwrap();
+        }
+        for (i, (_, name)) in KEYS.iter().enumerate() {
+            writeln!(out, "key.{name}={:?}", self.keys[i]).unwrap();
+            writeln!(out, "pad.{name}={}", BUTTONS[self.pad[i]]).unwrap();
+        }
+    }
+    pub fn buttons(&self, pressed: impl Fn(Key) -> bool, pad: u16) -> u16 {
+        let mut down = 0;
+        for (i, &key) in self.keys.iter().enumerate() {
+            if pressed(key) || pad & (1 << self.pad[i]) != 0 {
+                down |= 0x8000 >> i;
+            }
+        }
+        if self.keys[2] == Key::RightShift
+            && !self.keys.contains(&Key::LeftShift)
+            && pressed(Key::LeftShift)
+        {
+            down |= 0x2000;
+        }
+        down
+    }
+}
+
+/// Reserve physical arrows for navigation until release. An arrow assigned
+/// to Start, for example, must not confirm a row or open a menu on exit.
+#[derive(Default)]
+pub(super) struct MenuArrows {
+    held: u16,
+}
+
+impl MenuArrows {
+    pub fn buttons(
+        &mut self,
+        bindings: &Bindings,
+        menu: bool,
+        pressed: impl Fn(Key) -> bool,
+        pad: u16,
+    ) -> u16 {
+        if !menu && self.held == 0 {
+            return bindings.buttons(pressed, pad);
+        }
+        let arrows = &KEYS[4..8];
+        let mut down = 0;
+        for (i, &(key, _)) in arrows.iter().enumerate() {
+            if pressed(key) {
+                down |= 0x0800 >> i;
+            }
+        }
+        self.held = if menu { down } else { self.held & down };
+        let bound = bindings.buttons(
+            |key| {
+                pressed(key)
+                    && !arrows
+                        .iter()
+                        .enumerate()
+                        .any(|(i, &(arrow, _))| key == arrow && self.held & (0x0800 >> i) != 0)
+            },
+            pad,
+        );
+        if menu { bound | down } else { bound }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct State {
+    packet: u32,
+    buttons: u16,
+    left_trigger: u8,
+    right_trigger: u8,
+    x: i16,
+    y: i16,
+    right_x: i16,
+    right_y: i16,
+}
+impl State {
+    fn buttons(&self) -> u16 {
+        let mut buttons = self.buttons & !0xc00;
+        // The left stick follows the D-pad. Keep the centre dead zone quiet.
+        for (held, bit) in [
+            (self.y > 15000, 1),
+            (self.y < -15000, 2),
+            (self.x < -15000, 4),
+            (self.x > 15000, 8),
+            (self.left_trigger > 100, 1024),
+            (self.right_trigger > 100, 2048),
+        ] {
+            if held {
+                buttons |= bit
+            }
+        }
+        buttons
+    }
+}
+
+#[derive(Default)]
+pub struct Pads {
+    slots: u8,
+    scan: Option<Instant>,
+    pub held: u16,
+}
+impl Pads {
+    pub fn connected(&self) -> bool {
+        self.slots != 0
+    }
+    pub fn poll(&mut self) -> u16 {
+        let scan = self
+            .scan
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        if scan {
+            self.scan = Some(Instant::now())
+        }
+        let mut held = 0;
+        for slot in 0..4 {
+            if !scan && self.slots & (1 << slot) == 0 {
+                continue;
+            }
+            if let Some(state) = read(slot) {
+                self.slots |= 1 << slot;
+                held |= state.buttons();
+            } else {
+                self.slots &= !(1 << slot)
+            }
+        }
+        self.held = held;
+        held
+    }
+}
+#[cfg(windows)]
+fn read(index: u32) -> Option<State> {
+    #[link(name = "Xinput9_1_0")]
+    unsafe extern "system" {
+        fn XInputGetState(index: u32, state: *mut State) -> u32;
+    }
+    let mut state = State::default();
+    // SAFETY: State has the Windows XINPUT_STATE layout and is writable.
+    (unsafe { XInputGetState(index, &mut state) } == 0).then_some(state)
+}
+#[cfg(not(windows))]
+fn read(_: u32) -> Option<State> {
+    None
+}
+
+#[derive(Default)]
+pub struct Mouse {
+    pub shape: u16,
+    pub position: Option<[u16; 2]>,
+    pub active: bool,
+    down: [bool; 3],
+    held: [u16; 3],
+    pub pressed: Option<usize>,
+}
+
+fn position((w, h): (usize, usize), (x, y): (f32, f32), wide: bool) -> Option<[u16; 2]> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let margin = if wide { MARGIN as f32 } else { 0. };
+    let width = WIDTH as f32 + 2. * margin;
+    let columns = crate::devices::picture::display_width(wide);
+    let scale = (w as f32 / columns).min(h as f32 / HEIGHT as f32);
+    let convert = |p: f32, size: usize, base: f32, extent: f32| {
+        let shown = (extent * scale).round().max(1.);
+        (p - ((size as f32 - shown) / 2.).floor()) * base / shown
+    };
+    let x = convert(x, w, width, columns) - margin;
+    let y = convert(y, h, HEIGHT as f32, HEIGHT as f32);
+    if !(0.0..WIDTH as f32).contains(&x) || !(0.0..HEIGHT as f32).contains(&y) {
+        return None;
+    }
+    Some([x as u16, y as u16])
+}
+impl Mouse {
+    pub fn poll(&mut self, w: &Window, wide: bool, menu: bool, bindings: &Bindings) -> u16 {
+        let at = w
+            .get_unscaled_mouse_pos(MouseMode::Discard)
+            .and_then(|xy| position(w.get_size(), xy, wide));
+        if at != self.position {
+            self.active = at.is_some();
+            self.position = at;
+        }
+        let buttons = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+            .map(|b| w.get_mouse_down(b));
+        self.update(buttons, menu, bindings)
+    }
+    fn update(&mut self, buttons: [bool; 3], menu: bool, bindings: &Bindings) -> u16 {
+        // Capture physical presses even outside the central play area. A held
+        // button keeps its action across cursor, menu and binding changes.
+        self.pressed = None;
+        for (i, down) in buttons.into_iter().enumerate() {
+            if !down || self.position.is_none() {
+                self.held[i] = 0;
+            }
+            if down && !self.down[i] {
+                self.pressed.get_or_insert(i);
+                if self.position.is_some() {
+                    self.active = true;
+                    self.held[i] = if menu {
+                        [0x8000, 0x2000, 0][i]
+                    } else {
+                        let [hand, weapon, magic] = bindings.mouse;
+                        match i {
+                            _ if i == hand => 0x8000,
+                            _ if i == weapon => 0x80,
+                            _ if i == magic => 0x40,
+                            _ => unreachable!(),
+                        }
+                    };
+                }
+            }
+        }
+        self.down = buttons;
+        self.held[0] | self.held[1] | self.held[2]
+    }
+    pub fn target(&self) -> Option<[u16; 2]> {
+        if !self.active {
+            return None;
+        }
+        let [x, y] = self.position?;
+        let (dx, dy) = if self.shape == crate::play::cursor::WEAPON {
+            (7, 6)
+        } else {
+            (0, 0)
+        };
+        Some([
+            x.saturating_sub(dx).clamp(3, 239) << 8,
+            y.saturating_sub(dy).clamp(3, 206) << 8,
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn menu_arrows_and_bound_directions() {
+        let mut b = Bindings::default();
+        b.load("key.Up=W\nkey.Down=S\nkey.Left=A\nkey.Right=D\nkey.Start=Left");
+        let mut arrows = MenuArrows::default();
+        for (i, bound) in [Key::W, Key::S, Key::A, Key::D].into_iter().enumerate() {
+            let arrow = KEYS[i + 4].0;
+            let bit = 0x0800 >> i;
+            for keys in [vec![bound], vec![arrow], vec![arrow, bound]] {
+                assert_eq!(arrows.buttons(&b, true, |k| keys.contains(&k), 0), bit);
+            }
+        }
+        assert_eq!(
+            arrows.buttons(&b, true, |k| k == Key::Left, 1 << DEFAULT_PAD[0]),
+            0x8200
+        );
+        assert_eq!(arrows.buttons(&b, false, |k| k == Key::Left, 0), 0);
+        assert_eq!(arrows.buttons(&b, false, |_| false, 0), 0);
+        assert_eq!(arrows.buttons(&b, false, |k| k == Key::Left, 0), 0x1000);
+        // Binding S to Down swaps the original X action onto Down.
+        assert_eq!(arrows.buttons(&b, false, |k| k == Key::Down, 0), 0x0040);
+        assert_eq!(arrows.buttons(&b, false, |k| k == Key::S, 0), 0x0400);
+    }
+    #[test]
+    fn keyboard_and_controller() {
+        assert_eq!(size_of::<State>(), 16);
+        let mut b = Bindings::default();
+        for (i, key) in KEYS.iter().enumerate() {
+            assert_eq!(b.buttons(|k| k == key.0, 0), 0x8000 >> i);
+            assert_eq!(b.buttons(|_| false, 1 << DEFAULT_PAD[i]), 0x8000 >> i);
+        }
+        let mut s = State {
+            buttons: 0x1000,
+            x: 15001,
+            y: 20000,
+            ..Default::default()
+        };
+        assert_eq!(b.buttons(|_| false, s.buttons()), 0x8900);
+        s.x = 100;
+        s.y = 0;
+        s.right_trigger = 255;
+        assign(&mut b.pad, 10, 11);
+        assert_eq!(b.buttons(|_| false, s.buttons()), 0x8020);
+        assign(&mut b.keys, 0, Key::X);
+        assert_eq!(b.buttons(|k| k == Key::Z, 0), 0x80);
+        assign(&mut b.keys, 3, Key::LeftShift);
+        assert_eq!(b.buttons(|k| k == Key::LeftShift, 0), 0x1000);
+        let mut cfg = String::new();
+        b.write(&mut cfg);
+        let mut restored = Bindings::default();
+        restored.load(&cfg);
+        assert_eq!(b, restored);
+    }
+    #[test]
+    fn mouse_actions_and_menu_capture() {
+        let mut b = Bindings::default();
+        let mut mouse = Mouse {
+            position: Some([10, 10]),
+            ..Default::default()
+        };
+        for (i, expected) in [0x8000, 0x80, 0x40].into_iter().enumerate() {
+            let buttons = [0, 1, 2].map(|n| n == i);
+            assert_eq!(mouse.update(buttons, false, &b), expected);
+            assert_eq!(mouse.pressed, Some(i));
+            assert_eq!(mouse.update(buttons, true, &b), expected);
+            assert_eq!(mouse.pressed, None);
+            assert_eq!(mouse.update([false; 3], true, &b), 0);
+        }
+        assign(&mut b.mouse, 0, 1);
+        assert_eq!(mouse.update([true, false, false], true, &b), 0x8000);
+        mouse.update([false; 3], true, &b);
+        assert_eq!(mouse.update([false, true, false], true, &b), 0x2000);
+        assert_eq!(mouse.update([true, false, false], false, &b), 0x80);
+        assert_eq!(mouse.update([false, true, false], false, &b), 0x8000);
+        mouse.position = None;
+        assert_eq!(mouse.update([false, false, true], true, &b), 0);
+        assert_eq!(mouse.pressed, Some(2));
+    }
+
+    #[test]
+    fn pointer_tracks_content() {
+        assert_eq!(position((1600, 900), (800., 450.), true), Some([128, 112]));
+        assert_eq!(position((1600, 900), (287., 450.), true), None);
+        assert_eq!(position((1600, 900), (288., 450.), true), Some([0, 112]));
+        assert_eq!(position((1920, 1080), (10., 500.), false), None);
+        assert_eq!(position((1024, 1024), (512., 63.), false), None);
+        assert_eq!(
+            position((1024, 1024), (512., 512.), false),
+            Some([128, 112])
+        );
+        let m = Mouse {
+            position: Some([128, 112]),
+            active: true,
+            shape: crate::play::cursor::WEAPON,
+            ..Default::default()
+        };
+        assert_eq!(m.target(), Some([121 << 8, 106 << 8]));
+    }
+}

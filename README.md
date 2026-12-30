@@ -1,0 +1,165 @@
+# Shadowjog
+
+*Shadowrun* for the Super Nintendo, reimplemented in Rust.  This repository doesn't contain any assets from the game. You supply a valid US ROM, and the engine extracts assets from it.
+
+## Run it
+
+Build with stable Rust and the MSVC toolchain. First launch needs your US Shadowrun ROM without a copier header.
+
+```powershell
+cargo run --release
+```
+
+On Windows you can also double-click `target/release/shadowjog.exe`. The release build opens without a console. Select your ROM when prompted. The game extracts it into `assets` in the working folder (or `--assets=DIR`) and reuses those files on later launches. Cancelling exits setup. Keep the extracted assets private.
+
+Headless runs and tests skip the picker. To prepare their assets manually, run `cargo run --release -- --extract=C:\path\to\shadowrun.sfc` from this folder. It extracts the ROM and exits.
+
+Saves go to `shadowjog.srm` and settings to `shadowjog.cfg`, both in the current folder.
+
+| Option | Effect |
+|---|---|
+| `--assets=DIR`, `--mods=DIR`, `--patches=DIR` | Use other folders than `assets`, `mods` and `patches` |
+| `--extract=ROM` | Extract this ROM again and stop |
+| `--save=FILE` | Use another save file |
+| `--wide`, `--instant-text`, `--shader=NAME` | Start with widescreen, instant text or a shader |
+| `--software` | Draw without a graphics card |
+| `--mute` | No sound |
+| `--headless --frames=N` | Play N frames without a window and stop |
+| `--input=700:Start,900:Down` | Press buttons on these frames, each for one frame |
+| `--capture=50,100` | Save these frames in `target/frames` |
+
+## Make a mod or edit a map
+
+Start with [a Lua script](#lua-scripting), [paint tiles with F8](#tile-editor), or [build a room with F4](#world-editor). The [trigger walkthrough](#run-a-script-when-jake-enters-an-area) connects a Lua script to a spot on the map.
+
+Run these commands in PowerShell from the folder containing this README and `Cargo.toml`, after the first launch. The examples use a separate save, mod folder and patch folder so you can experiment without changing your usual game.
+
+```powershell
+New-Item -ItemType Directory -Force workshop/mods, workshop/patches
+cargo run --release -- --mods=workshop/mods --patches=workshop/patches --save=workshop/test.srm
+```
+
+Use the second command again after changing a Lua file. Run without the three options to return to your usual game. Keep the workshop files together if you save in a custom room.
+
+## Lua scripting
+
+### Change what the Matchbox does
+
+Create `workshop/mods/matchbox_126.lua` with this content. The suffix `_126` selects the Matchbox behavior. The game loads your version in place of `assets/scripts/objects/matchbox_126.lua`.
+
+```lua
+return function(self)
+  local action = choose_verb(EXAMINE | USE)
+  if action == EXAMINE then
+    message(2, 20, 25, 4, 0x0800, "One dry match left.", 240)
+  elseif action == USE then
+    message(2, 20, 25, 4, 0x0800, "The match snaps.", 240)
+  end
+  remove(self)
+end
+```
+
+Restart with the workshop options. Start a new game, wait until Jake can move in the morgue, then press **Start → Items → Matchbox**. Choose **Examine** or **Use** to see the corresponding message. The default keys are Enter for Start, Z to confirm and Shift to go back. This example replaces a story item’s normal behavior, so keep it in the workshop.
+
+### Choose the right file
+
+The game scans the selected mod folder and its subfolders at startup. The default folder is `mods`. Extraction rewrites `assets/scripts`, so copy any script you want to change into your mod folder first.
+
+| File in your mod folder | What it does |
+|---|---|
+| `texts.lua` | Runs once at startup. For example, put `TEXT.not_enough_money = "Short on cash."` here. |
+| `matchbox_126.lua` | Replaces an existing script by hexadecimal ID. Keep the original function parameters. |
+| `reward_1000.lua` | Adds a script. Choose an unused ID from `3A8` through `7FFF`. Call it with `reward_1000()` or refer to its ID as `SCRIPT.reward_1000`. |
+
+A trailing underscore followed by three or four hexadecimal digits makes a file a behavior script. It must return a function. Even `texts_add.lua` matches that rule because `add` is hexadecimal. Give each behavior a unique ID within your mod.
+
+Use `assets/scripts/text/` to look up message, speech and keyword names. The files in `assets/scripts/api/` list callable services, arguments, flags, objects and scenes. For instance, `message` takes the window’s X, Y, width, height, style, text and duration in ticks. Use printable ASCII for in-game text, up to 255 characters. A small window may fit less.
+
+Each running script is a coroutine. Use `wait(EXAMINE | TALK)` to offer actions, or `sleep(60)` to pause for about a second. Give loops a way to yield. In an actor script, `self` identifies the actor in the current scene. Use `actor_object(self)` to find its persistent object record. Store lasting changes in object flags or story state.
+
+For a portrait conversation, see [the registration and reply script](tests/mods/conversation/contact_5000.lua) and [the Matchbox that calls it](tests/mods/conversation/matchbox_126.lua). Try them with `--mods=tests/mods/conversation` in place of the workshop mod option. The reply receives `self` and a topic. Topic `0xFF` is the greeting, `0xFE` is Talk, and Ask about passes a keyword ID. See [the scripting reference](src/extract/api/README.md) for more examples.
+
+## Tile editor
+
+Press **F8** while Jake can move. To copy a floor pattern, press **3**, right-drag a rectangle over the source, then left-click to stamp it. Press **Ctrl+S** and **F8** to see the result in play. Tile edits change the picture. Use the world editor to change where Jake can walk.
+
+| Control | Action |
+|---|---|
+| 1 / 2 / 3, Tab | Edit the front layer, back layer or both. Tab isolates the active layer. |
+| Right-drag, Alt + right-click | Sample a rectangle, then toggle individual source cells. Gaps leave the destination untouched. |
+| Left-click or drag, WASD + Space | Paint with the mouse, or move the keyboard cursor with WASD and stamp with Space. |
+| T | Open the tileset. Click a tile or use the arrows and Enter. |
+| H / V, [ / ], P | Flip the brush horizontally or vertically, cycle its palette, or toggle priority. |
+| Delete, R | Select the eraser, or restore the cell under the cursor to its base tile. |
+| Arrows, wheel, Home, G | Pan, zoom, fit the map, toggle the grid. |
+| Ctrl+Z / Ctrl+Y | Undo or redo a tile edit. |
+| Ctrl+S, Esc or F8 | Save the patch, then return. At the unsaved-changes prompt, D discards and C continues editing. |
+
+## World editor
+
+Save any tile edits, then press **F4** in the tile editor. The gold cross marks the starting position. A **map** can have several **entrances**. Tile changes in `.patch` files apply to the map. A `.room` file stores objects, collision, triggers, exits and dialogue for one entrance. Both go in the selected patch folder.
+
+| Control | Action |
+|---|---|
+| B, Left / Right, click | Browse pages of maps and open a thumbnail. Page Up / Page Down on the map cycles its entrances. |
+| N / C, T | Create a blank map or clone the current one. IDs start at hex `200`. Save with Ctrl+S before pressing T to paint it. |
+| 1 through 6, Tab | Choose Collision, Objects, Triggers, Exits, Dialogue or Shot cover. Tab isolates a layer. |
+| Right-drag | Draw a box between opposite ground corners. On Objects, place a copy of the selection. |
+| Left-click or drag, Shift + click | Select or move an entry, or move the starting position. Left / Right cycles entries. |
+| Up / Down, Enter, Shift+Enter | Choose a field, replace its value or edit the existing value. Enter accepts and Esc cancels. |
+| P | Search a supported field by name or ID. Choose a result with the arrows and Enter. |
+| Delete, Ctrl+Z, Ctrl+R | Delete the selection, undo, or revert to the last saved room. |
+| Ctrl+S, F5 | Save the room, then enter it with your current party. Playtesting affects the active game. |
+| Esc, Shift+Esc | Back out. From the map, Shift+Esc discards unsaved room changes and leaves. |
+
+Enter object, script and scene IDs in hexadecimal without a `0x` prefix. Coordinates, node numbers and costs are decimal. Copies of the same object share its persistent record.
+
+### Run a script when Jake enters an area
+
+1. Save this as `workshop/mods/reward_1000.lua` and restart with the workshop options.
+
+   ```lua
+   return function()
+     earn(7)
+     message(2, 20, 25, 4, 0x0800, "Found 7 nuyen.", 120)
+   end
+   ```
+
+2. During play, press **F8**, then **F4**. Press **C** to clone the room and **Ctrl+S** to save the new entrance.
+3. Press **3** for Triggers. Right-drag a small box on walkable ground away from the starting point.
+4. Select **Script ID**, press **P**, search for `reward_1000` and press **Enter**. Set **Entry only** to `1`. Trigger and reply scripts must take zero arguments. If the script is missing, check its filename, parameters and the folder passed to `--mods`.
+5. Press **Ctrl+S**, then **F5**. Walk into the box. Jake should receive 7 nuyen and a message. Leaving and returning pays again. Setting **Entry only** to `0` runs the script every tick inside the box and can exhaust the available tasks.
+
+### Connect rooms and write dialogue
+
+**Exits.** Save the destination first. On the source map, press **4**, right-drag across the doorway, press **L** and click the destination map. Pick an entrance if prompted. Save and repeat in reverse for a two-way route. For a clickable door, select an interactive object on layer **2** and press **L**. A Door ID overrides the nearby hand action, including scripted locks. Enter `-` to clear it.
+
+**Dialogue.** Press **G**, then **N** to add a node. Enter a line and up to two replies. Use up to 100 printable ASCII characters for the line and 20 per reply. Blank replies stay hidden. Right-click a reply card to link it to a node, or set **Next node** to `0` to end. A positive **Nuyen cost** charges the player on selection. **Run script** can start a zero-argument script such as `1000`. Use `0` for no script.
+
+Press **G** to return to the map. Draw a zone on layer **5** and set **Node** to the starting node, or select an object on layer **2** and set **Talk node**. An object can have a door link or a talk node. Assigning one replaces the other. Save and press **F5** to test both replies.
+
+## Where things are
+
+| Folder in `src` | Contents |
+|---|---|
+| `extract` | Taking the assets out of the ROM, and turning its scripts into Lua |
+| `assets` | Reading the extracted files, text, maps, tile patches and edited rooms |
+| `state` | Everything the game remembers: actors, tasks, windows, party, story, objects, saved games |
+| `scripts` | The Lua behavior scripts, the scheduler they run on and the services they call |
+| `scene` | A place and the actors in it: loading, map, movement, collision, sight, animation, sprites |
+| `play` | A tick of the game: input, camera, combat, pointer, effects, music |
+| `interface` | Windows, text, menus, conversations, portraits |
+| `story` | What surrounds the scenes: logos, title, travel films, the Matrix, the ending |
+| `devices` | The game clock, display settings, row effects and the sound chip |
+| `render` | Drawing a finished picture, on the graphics card or without it |
+| `host` | The window, keys, mouse, controllers, sound output and debug menu |
+| `editor` | The tile and world editors |
+
+To follow the game from the start, read `Game::power_on` in `src/main.rs`, then `Game::engine` and `Game::tick` in `src/play/engine.rs`.
+
+## How it works
+
+**Scripts.** People, doors, items and spells are Lua coroutines in `assets/scripts`. A script calls a service, for example `message(...)`. The coroutine stops, `src/scripts/dispatch.rs` finds the Rust code, and the script goes on when the answer is there.
+
+**Sound.** Music and effects are programs and samples for the original sound chip. The `super-sabicom` crate emulates that chip. The game sends it commands in `src/play/sound.rs`.
+

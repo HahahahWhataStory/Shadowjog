@@ -1,0 +1,32 @@
+[package]
+name = "shadowjog"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+super-sabicom = "=0.2.0"
+meru-interface = "0.3"
+minifb = "0.28"
+cpal = "0.15"
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+mlua = { version = "0.11", features = ["lua54", "vendored"] }
+rfd = "0.18"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# The emulated 8-bit hardware counters wrap by design, e.g. the HDMA line count.
+[profile.dev.package.super-sabicom]
+opt-level = 3
+overflow-checks = false
+
+[lints.clippy]
+# Loops over rows and layers read better with their numbers.
+needless_range_loop = "allow"

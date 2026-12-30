@@ -1,0 +1,191 @@
+# Names given by hand to scripts that nothing in the cartridge names.
+# <hex id> <name> [parameters]   A parameter is name[:kind], "_" keeps the
+# automatic one. Kinds are those of scripts/api/services.lua.
+# "mark_and_self" and the like pack two bytes in a word, high byte first.
+
+# --- small helpers
+04b pickup_jingle
+0ae show_facing_southwest self
+0db show_random_sparkle self
+031 show_and_forget self
+244 show_still self
+06f open_elevator object:object
+101 wait_until_activated self
+2aa choose_item_verb owned verbs:events
+089 wait_until_taken self
+26c say_too_far_away
+38d say_nothing_special
+0f9 ask_use_on
+252 ask_target
+23f ask_give_to
+1fb ask_throw_at
+085 refuse_use_on object:object
+0ff refuse_key object:object
+1b1 refuse_gift object:object
+197 accepts_gifts person:object
+03f price_by_negotiation unskilled skilled expert
+0b2 line_by_negotiation unskilled:message skilled:message expert:message
+341 panel_until_activated self
+35b send_party_away
+0d2 party_waits self
+306 talk_and_turn_back self conversation:conversation
+08e bystander_with_line self facing x width height text:message
+390 wait_for_challenge self
+36c wander self radius patience pause
+103 idle_busy_man self
+22f pace_between_marks self
+31e flickering_light self facing
+274 jester_bolt self mark object:object
+
+# --- items
+011 use_weapon self kind skill accuracy strength
+320 use_armor self armor strength
+25c use_cyberdeck self text:message width
+28c gun_case self text:message nuyen object:object stackable
+28b waitress_tip self text:message nuyen eighths
+2cc sell_cyberware self nuyen text:message text2:message width object:object
+3a1 combine_explosives
+
+# --- computers, doors and elevators
+2e7 jack_in self option scene:scene x y
+0d1 take_data_file object:object
+0fe take_data_file_part object:object
+0fc activate_elevator object:object
+25a transfer_nuyen self nuyen text:message state:hex
+31b discard_trash_data
+2cd modify_door_program bit:hex
+2d4 door_with_ic self bit:hex
+2bb elevator_door self floor:story direction:story going_up state:hex object:object
+00a elevator_indicator self floor:story direction:story state:hex object:object
+2a2 open_door self closed_animation open_animation wall_animation sound:sound latch_sound:sound
+074 close_door self open_animation close_animation wall_animation sound:sound
+36b swing_door self animation animation2 wall_animation sound:sound
+0ca locked_apartment_door self text:message
+147 crypt_door self locked
+179 door_opened_by self object:object
+344 sealed_door_opened_by self object:object
+04c filing_cabinet self text:message height object:object
+165 light_switch self animation
+2f7 sleep_in_bed self scene:scene animation
+396 phone_call self number:message from_home
+1a2 mono_rail_car self arrival_mark departure_mark with_sound vertical
+2a5 mono_rail_shadow self arrival_mark departure_mark vertical
+02b mono_rail_ride self returning
+10e enter_without_party scene:scene
+
+# --- conversations
+0c8 buy_service object:object nuyen text:message
+118 enter_arena text:message
+162 hire_runner object:object text:message nuyen refusal:message too_poor:message
+
+# --- death and rewards
+068 leave_body self
+35c leave_body_for_good self
+311 rising_bubbles self
+275 scatter_bones self
+1b4 drop_nuyen_15c self
+1ba drop_nuyen_15e self
+1bc drop_nuyen_15f self
+1c2 drop_nuyen_164 self
+
+# --- fighting
+07e enemy_appears chance
+235 fire_at self target damage skill power accuracy pause
+240 approach_until_near self patience near_patience range low_health flee_state
+005 ooze_step self steps
+0ac toxic_waste_walk self mark provoked
+093 ghoul_attack self
+221 fight_with_pistol self
+28d fight_as_orc self
+076 fight_at_range self chance karma_and_damage:hex skill power accuracy pause
+083 fight_as_sniper self facing_down chance health _ damage power
+0a0 fight_as_sewer_rat self vertical
+335 fight_as_lurking_rat self width height
+00b fight_as_naga self _ _ options:hex eighths
+10d fight_as_rat_shaman mark_and_self:hex marks:hex marks2:hex
+27b fight_as_samurai flee_mark_and_self:hex marks:hex text:message karma_and_armor:hex powers:hex
+2a9 fight_as_troll_decker self marks:hex marks2:hex damage_and_skill:hex power_and_accuracy:hex health_and_state:hex
+10c fight_as_orc_guard flee_mark_and_self:hex marks:hex text:message
+07a fight_as_mage_guard flee_mark_and_self:hex marks:hex text:message karma_and_armor:hex
+0ab fight_as_heavy_troll flee_mark_and_self:hex marks:hex text:message eighths
+1c7 fight_as_king flee_mark_and_self:hex marks:hex text:message _ text2:message
+1a0 fight_as_samurai_captain flee_mark_and_self:hex marks:hex marks2:hex
+2eb fight_as_brother flee_mark_and_self:hex marks:hex text:message
+111 fight_as_mage_boss flee_mark_and_self:hex marks:hex text:message
+250 fight_and_chase self _ text:message _ _ _ range
+00f fight_as_gang_boss self damage skill power accuracy
+0ef fight_as_invisible_mage self damage skill power accuracy
+157 fight_as_pacing_hitman self chance health _ limit
+37f fight_as_pacing_hitman_2 self chance health _ limit
+174 fight_at_peephole self chance damage health power accuracy
+39f fight_at_peephole_2 self chance damage health power accuracy
+195 fight_as_hiding_hitman self _ _ vertical chance health
+251 throw_grenades self mark mark2 mark3 facing
+2f1 fight_between_marks self mark mark2 damage skill
+2f6 fight_hand_to_hand self damage power accuracy pause
+35f fight_and_drop_nuyen self
+0fb climb_in_and_fight self mark
+0a7 enter_and_fight self mark delay
+370 fight_from_cover self cover_mark mark animation _ damage skill power
+398 fight_with_fireballs self chance health pause
+13e grenade_scientist self
+
+# --- hired runners
+06e runner_for_hire self object:object facing conversation:conversation anger:hex
+00c runner_casts_at_player self
+241 runner_shoots_at_player self kind:hex
+1ad runner_in_party self kind pause conversation:conversation spells:events
+328 mage_in_party self conversation:conversation
+194 follow_trail self
+1cd companion_casts_spell self windup pause
+29e companion_chooses_spell self windup pause
+330 dismiss_runner self
+209 ending_runner self
+1f1 kitsune_joins self
+
+# --- the ending, played after the AI computer is destroyed. STORY.ending_step
+# selects the scene that Jake's script acts out.
+026 play_ending self
+08b next_ending_scene scene:scene
+045 ending_shoot self shots
+3a3 ending_walk self mark
+137 ending_1_escape self
+365 ending_2 self
+0bb ending_3_dog_spirit self
+26f ending_4 self
+28a ending_5 self
+373 ending_6 self
+02f ending_7 self
+1c9 ending_8 self
+1e5 ending_9 self
+2ec ending_10 self
+183 ending_11_drake self
+097 ending_12_credits self
+1d1 ending_13_morgue self
+
+# --- projectiles and effects
+160 enemy_fireball self
+12a companion_fireball self
+104 naga_fireball self
+381 explosion self
+1e8 jester_explosion self
+34a thrown_grenade self
+
+# --- objects without a name of their own
+351 sign_grim_reaper_club self
+0ed sign_sputnik_club self
+139 sign_tenth_street_station self
+13d sign_oldtown_station self
+13f sign_daley_station self
+161 sign_wastelands self
+18b sign_jagged_nails self
+2d3 sign_the_cage self
+2b1 game_over self
+1d4 wake_up self
+0c6 elevator_1_lights_b self
+219 elevator_1_lights_a self
+041 elevator_2_lights_a self
+248 elevator_2_lights_b self
+
+# --- scenes acted out
+2cf morgue_conversation self

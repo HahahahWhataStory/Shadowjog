@@ -1,0 +1,96 @@
+# What a wide picture shows beside each map, and repairs near its edges.
+#
+# A line names a map, a side (L or R) and steps, separated by semicolons. They
+# run in order, each on the result of the one before. Columns count from the
+# edge of the playfield inwards, on both sides: 0 is its outermost column and
+# -9 to -1 are the margin. The margin starts out empty. A step has these numbers,
+# and those left out at the end are 0:
+#
+#   from to slope period start end down begin mode
+#
+# It fills the columns from begin (0 means -9) up to end, without end, where
+# from <= row - slope * floor(column / 2) < to. So a slope of 1 or -1 follows
+# the streets and walls, and 0 is level.
+#
+# period > 0: copy the cell some periods further in, the first one at column
+#   start or beyond, moved along the slope and then down by so many rows.
+# period 0: empty the cells.
+# period -1 to -3: repeat the cell in column -period - 1 and row start.
+# period -4 or less: repeat 4 by 2 cells from column -period and row start.
+#
+# mode adds up: 1 only fills empty cells, 2 skips empty sources, 4 changes only
+# the front layer, 8 only the back layer, 16 puts the front of the source into
+# the back layer, 32 slides the source beneath cells that use a single layer.
+#
+# Rooms and platforms that end at the edge have the single step "0 0 0 0".
+
+08L -6 14 -1 4 0 0;14 32 -1 10 3 3;30 70 -1 2 4 3
+08R -6 70 1 6 2 2;38 70 1 4 1
+09L -6 70 -1 4;41 70 1 4 7 6;41 42 1 -1 43 -5
+09R -6 70 -1 4;34 48 1 4 5;44 59 0 4 0 0 -8;54 70 -1 4 0
+0AL -6 70 1 4;45 70 1 2 6 2
+0CL 22 64 0 -1 30;-6 22 1 2 0 0;25 28 1 -1 30 2 0 0 8;22 27 1 2 0 0 0 0 4;32 35 1 8 3 0;40 43 0 -1 30 2;47 50 1 7 0 0 -6 -2
+0CR -6 70 -1 4 6 4
+13R -6 70 1 4 2
+14R -6 70 -1 0;31 70 1 4 0;26 39 1 4 0 0 0 0 4;26 37 0 0 0 0 0 0 8
+1AL -6 70 1 6 2;15 26 1 2 5;26 48 1 0;33 70 -1 4 3
+1AR -6 70 1 4 6 6;-6 39 -1 4 12 6;43 60 0 0 0 -7
+1CL -6 53 -1 8 6 3;52 63 -1 4 12 12;63 72 -1 8 28 17
+1DL 51 56 -1 4 8 8;56 60 -1 4 16 14;60 74 -1 -2 60 14
+1EL -6 42 1 12 4 1;36 70 1 -1 45 1;36 42 1 9 0 0 1;44 70 0 -1 45 24 0 0 1
+1ER 37 74 -1 -1 45 0;-6 37 -1 4 4 1 0 0 8;37 39 -1 2 1 1 0 0 8
+20L -6 70 -1 4 8 3
+20R -6 70 1 4
+21L -6 45 -1 4 0;45 46 -1 -1 52 0;46 52 -1 4 0;45 48 -1 4 4 0 16;43 52 -1 -1 52 0 0 0 8;52 74 -1 4 0
+21R -6 37 -1 -1 36;36 42 -1 2 0;46 52 -1 4 4 2;52 57 -1 4 0;57 66 -1 -1 58;57 64 0 -1 58 8 0 0 1;62 68 -1 4 12 11;57 62 0 -1 58 4 0 0 32
+22R -6 70 1 4
+23L -6 70 1 8 4 3;35 70 1 2 2 6;-20 12 1 -8 7 23 0 0 1;-20 -1 1 -8 7 23 0 17
+23R -6 70 -1 6 4 4
+24L -6 70 1 4 12 12;-12 1 1 4 20 20 0 0 1
+24R -6 70 -1 4 14 12
+25L 0 0 0 0
+27L -6 70 1 6 2 2
+29R -6 70 -1 4 3
+2AL -6 70 -1 4 4 2
+2AR -6 29 1 8 0;29 57 1 -4 48;55 70 1 2 0;31 40 0 53 0 0 11 -2
+2BR -6 70 -1 4 8 6
+2DL -6 70 1 6 2;35 70 1 4 2;10 18 1 -8 18 14 0 0 1
+2DR 0 0 0 0
+30R -6 70 1 4 0
+31L -6 70 1 6 2;8 70 1 4 2
+31R 29 70 -1 6 2;50 70 -1 2 0;20 29 -1 -2 25 1 0 0 1
+34R -6 70 -1 4 8 6
+35R 29 70 -1 6 2;50 70 -1 2 0;20 29 -1 -2 25 1 0 0 1
+37L -6 25 1 4 0;-4 0 1 4 0 8 8;0 4 1 4 0 8 4;25 70 0 -8 40 0;25 32 1 4 0;32 70 0 -8 40 34 0 0 1
+37R -6 34 -1 8 4 4;46 70 0 -8 58 12;34 62 -1 8 12 12
+38L 36 40 0 4 4 4;12 70 0 -8 44 0;0 22 1 8 0
+38R 13 70 1 8 0;11 13 1 2 0 0 0 0 8;40 70 0 -4 60 12 0 0 1
+39L -6 70 1 4 0;19 70 1 4 6 5
+39R -6 70 1 4 0;27 70 1 4 1
+40L 33 70 1 4 4 2;33 40 0 0 0 -6;-6 31 -1 4 4 2;34 40 0 0 0 -6
+40R -6 70 -1 8 4 2;37 70 -1 4 2
+41L -6 70 0 -8 28 0;-6 70 0 -8 28 34 0 0 1
+41R -6 70 0 -8 28 16;0 15 1 8 26 16;0 70 0 -8 28 20 0 0 1
+46L -6 70 0 -8 28 0;-6 70 0 -8 28 34 0 0 32
+46R -6 70 1 4 4;0 18 1 12 3;45 70 0 -8 46 12 0 0 1
+47L -6 38 -1 8 0;37 64 -1 4 14 14;40 70 0 -4 28 26 0 0 1;50 54 1 -4 28 26 0 12 32
+47R -6 70 1 8 2
+4ER 0 0 0 0
+53L -6 70 1 4 0;-6 47 -1 8 2 2;47 50 -1 4 2 2
+5DR -6 70 -1 4 0
+63L 0 0 0 0
+63R 0 0 0 0
+65L -6 70 -1 4 0
+65R 22 45 0 -2 29 1;-6 29 1 6 1 1;37 49 -1 6 1 1;0 12 0 -2 8 8 0 0 1;49 50 -1 2 10 2 0 0 4;48 70 -1 0 0 0 0 0 8
+66L 0 0 0 0
+66R 0 0 0 0
+67L -6 70 -1 8 4 2
+80L 0 0 0 0
+80R 0 0 0 0
+81R 0 0 0 0
+82R 24 40 1 4 0;0 23 -1 0 0;21 23 -1 2 6
+8BL 28 31 -1 4 0;31 36 -1 4 57 0 29
+90R 0 0 0 0
+93L 0 0 0 0
+93R 0 0 0 0
+A0L 0 0 0 0
