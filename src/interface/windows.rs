@@ -252,8 +252,10 @@ impl Game<'_> {
         Ok(self.get(Field::Pressed(0)))
     }
     pub(crate) fn dismiss(&mut self) -> Result {
-        while self.next_input()? & 0xe0c0 == 0 {}
-        Ok(())
+        self.with_menu_input(|g| {
+            while g.next_input()? & 0xe0c0 == 0 {}
+            Ok(())
+        })
     }
     pub(crate) fn choose(
         &mut self,

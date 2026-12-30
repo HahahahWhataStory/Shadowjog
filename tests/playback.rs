@@ -237,13 +237,12 @@ fn settings_stop_the_game_and_change_it() {
 fn title_port_options() {
     let log = run(
         2000,
-        "700:Start,900:Up,940:Start,970:Up,1000:Up,1040:Start,1080:Down,1100:B,1120:Down,1140:B,1160:Down,1180:B,1200:Down,1220:Down,1240:Start,1280:Select,1320:Down,1340:B,1380:Select,1390:Down,1400:B,1410:Select,1420:Select,1460:Down,1500:Start,1540:Start",
+        "700:Start,900:Up,940:Start,970:Up,1000:Up,1040:Start,1080:Down,1100:B,1160:Down,1180:B,1200:Down,1220:Down,1240:Start,1280:Select,1320:Down,1340:B,1380:Select,1390:Down,1400:B,1410:Select,1420:Select,1460:Down,1500:Start,1540:Start",
     );
     for step in [
         "Options row 3",
         "1040 Settings menu",
         "1100 Instant text: true",
-        "1140 Mouse cursor: true",
         "Keyboard bindings menu",
         "Gamepad bindings menu",
         "Mouse bindings menu",

@@ -240,7 +240,6 @@ mod density {
 pub struct Settings {
     pub wide: bool,
     pub instant_text: bool,
-    pub mouse: bool,
     pub fullscreen: bool,
     pub gamepad: bool,
     pub bindings: input::Bindings,
@@ -250,7 +249,6 @@ impl Default for Settings {
         Self {
             wide: false,
             instant_text: false,
-            mouse: false,
             fullscreen: false,
             gamepad: true,
             bindings: Default::default(),
@@ -269,7 +267,6 @@ impl Settings {
         let mut settings = Self {
             wide: value("screen").as_deref() == Some("wide"),
             instant_text: value("text").as_deref() == Some("instant"),
-            mouse: value("mouse").as_deref() == Some("on"),
             fullscreen: value("display").as_deref() == Some("borderless"),
             gamepad: value("gamepad").as_deref() != Some("off"),
             bindings: Default::default(),
@@ -291,11 +288,7 @@ impl Settings {
             "windowed"
         };
         let on = |b| if b { "on" } else { "off" };
-        lines += &format!(
-            "display={display}\nmouse={}\ngamepad={}\n",
-            on(self.mouse),
-            on(self.gamepad)
-        );
+        lines += &format!("display={display}\ngamepad={}\n", on(self.gamepad));
         self.bindings.write(&mut lines);
         if let Some(shader) = shader {
             lines += &format!("shader={shader}\n")
@@ -347,8 +340,6 @@ pub struct Host {
     down: u16,
     kept: u16,
     escape_held: bool,
-    /// Whether Enter was down in the last frame, whatever it is bound to.
-    enter_held: bool,
     /// The player chose to exit.
     exit: bool,
     /// When the debug key was pressed.
@@ -360,7 +351,7 @@ pub struct Host {
     binding: Option<Vec<Key>>,
     pub title_menu: bool,
     pub game_menu: bool,
-    menu_arrows: input::MenuArrows,
+    menu_keys: input::MenuKeys,
     mouse_hidden: bool,
     #[cfg(windows)]
     placement: Option<density::Placement>,
@@ -424,7 +415,6 @@ impl Host {
             down: 0,
             kept: 0,
             escape_held: false,
-            enter_held: false,
             exit: false,
             debug_pressed: None,
             editor_pressed: None,
@@ -434,7 +424,7 @@ impl Host {
             binding: None,
             title_menu: false,
             game_menu: false,
-            menu_arrows: Default::default(),
+            menu_keys: Default::default(),
             mouse_hidden: false,
             #[cfg(windows)]
             placement: None,
@@ -640,7 +630,6 @@ impl Host {
                     },
                 ),
                 ("Instant text".into(), on(s.instant_text)),
-                ("Mouse cursor".into(), on(s.mouse)),
                 (
                     "Display".into(),
                     if s.fullscreen {
@@ -682,28 +671,31 @@ impl Host {
                 rows
             }
             Page::Keyboard | Page::Gamepad => {
-                let mut rows: Vec<_> = KEYS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, name))| {
-                        let value = if page == Page::Keyboard {
-                            format!("{:?}", s.bindings.keys[i])
-                        } else {
-                            input::BUTTONS[s.bindings.pad[i]].into()
-                        };
-                        let action = match *name {
-                            "B" => "B  Interact",
-                            "A" => "A  Weapon",
-                            "X" => "X  Spell",
-                            "Y" => "Y  Shortcut",
-                            "Start" => "Start  Character",
-                            "Select" => "Select  Party",
-                            _ => name,
-                        };
-                        (action.to_string(), value)
-                    })
-                    .collect();
-                rows.push(("Reset defaults".into(), String::new()));
+                let mut rows = vec![];
+                if page == Page::Keyboard {
+                    let layout = format!("< {} >", s.bindings.layout());
+                    rows.push(("Preset".to_string(), layout))
+                }
+                rows.extend(KEYS.iter().enumerate().map(|(i, (_, name))| {
+                    let value = if page == Page::Keyboard {
+                        format!("{:?}", s.bindings.keys[i])
+                    } else {
+                        input::BUTTONS[s.bindings.pad[i]].into()
+                    };
+                    let action = match *name {
+                        "B" => "B  Interact",
+                        "A" => "A  Weapon",
+                        "X" => "X  Spell",
+                        "Y" => "Y  Shortcut",
+                        "Start" => "Start  Character",
+                        "Select" => "Select  Party",
+                        _ => name,
+                    };
+                    (action.to_string(), value)
+                }));
+                if page == Page::Gamepad {
+                    rows.push(("Reset defaults".into(), String::new()));
+                }
                 rows.push(("Back".into(), String::new()));
                 rows
             }
@@ -733,20 +725,15 @@ impl Host {
                 self.menu = Some(Menu {
                     page: Page::Settings,
                     row: match page {
-                        Page::Keyboard => 5,
-                        Page::Gamepad => 6,
-                        _ => 7,
+                        Page::Keyboard => 4,
+                        Page::Gamepad => 5,
+                        _ => 6,
                     },
                     note: String::new(),
                 })
             }
             _ => self.menu = None,
         }
-    }
-
-    /// The way out must not depend on the bindings.
-    fn enter_confirms(&self) -> bool {
-        self.menu.as_ref().is_some_and(|m| m.page == Page::Exit)
     }
 
     fn use_menu(&mut self, edge: u16) {
@@ -772,20 +759,32 @@ impl Host {
             menu.note.clear();
             return;
         }
-        if row >= rows.len()
-            || (edge & 0xd0c0 == 0 && !(page == Page::Settings && row < 5 && edge & 0x300 != 0))
-        {
+        let sideways = matches!((page, row), (Page::Settings, 0..=3) | (Page::Keyboard, 0));
+        if row >= rows.len() || (edge & 0xd0c0 == 0 && !(sideways && edge & 0x300 != 0)) {
             return;
         }
         if let Some(menu) = &mut self.menu {
             menu.note.clear()
         }
-        if let Err(e) = self.choose(page, row, &rows[row].0) {
+        let result = if page == Page::Keyboard && row == 0 {
+            // Left goes back, anything else forward.
+            self.switch_layout(edge & 0x200 == 0)
+        } else {
+            self.choose(page, row, &rows[row].0)
+        };
+        if let Err(e) = result {
             eprintln!("{e}");
             if let Some(menu) = &mut self.menu {
                 menu.note = "Change failed. See console.".into()
             }
         }
+    }
+
+    fn switch_layout(&mut self, forward: bool) -> Result {
+        self.settings.bindings.switch_layout(forward);
+        // The key still held can now mean something different.
+        self.down = u16::MAX;
+        self.save_settings()
     }
 
     fn choose(&mut self, page: Page, row: usize, name: &str) -> Result {
@@ -810,18 +809,13 @@ impl Host {
                     self.settings.instant_text
                 )
             }
-            (Page::Settings, 2) => {
-                self.settings.mouse ^= true;
-                self.mouse.active = false;
-                println!("{:5} Mouse cursor: {}", self.time(), self.settings.mouse)
-            }
-            (Page::Settings, 3) => self.set_fullscreen(!self.settings.fullscreen)?,
-            (Page::Settings, 4) => self.settings.gamepad ^= true,
-            (Page::Settings, 5..=7) => {
-                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 5]);
+            (Page::Settings, 2) => self.set_fullscreen(!self.settings.fullscreen)?,
+            (Page::Settings, 3) => self.settings.gamepad ^= true,
+            (Page::Settings, 4..=6) => {
+                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 4]);
                 return Ok(());
             }
-            (Page::Keyboard | Page::Gamepad, 0..=11) | (Page::Mouse, 0..=2) => {
+            (Page::Keyboard, 1..=12) | (Page::Gamepad, 0..=11) | (Page::Mouse, 0..=2) => {
                 // Ignore the keys used to open capture until they are released.
                 self.binding = Some(
                     self.window
@@ -832,7 +826,6 @@ impl Host {
                 return Ok(());
             }
             (Page::Mouse, 3) => self.settings.bindings.mouse = input::Bindings::default().mouse,
-            (Page::Keyboard, 12) => self.settings.bindings.keys = input::Bindings::default().keys,
             (Page::Gamepad, 12) => self.settings.bindings.pad = input::Bindings::default().pad,
             (Page::Shaders, _) => {
                 if let Some(r) = &mut self.renderer {
@@ -861,7 +854,7 @@ impl Host {
                 let Some(k) = key.filter(|k| input::keys().contains(k)) else {
                     return;
                 };
-                input::assign(&mut self.settings.bindings.keys, menu.row, k)
+                self.settings.bindings.bind_key(menu.row - 1, k)
             }
             Page::Mouse => {
                 let Some(button) = self.mouse.pressed else {
@@ -891,7 +884,7 @@ impl Host {
             (Page::Keyboard, _) if self.binding.is_some() => "Press a key    Esc cancel",
             (Page::Gamepad, _) if self.binding.is_some() => "Press pad button   Esc cancel",
             (Page::Mouse, _) if self.binding.is_some() => "Click a button   Esc cancel",
-            (Page::Mouse, _) if !self.settings.mouse => "Mouse cursor is off",
+            (Page::Keyboard, _) if menu.row == 0 => "Left/Right switch    Esc back",
             (Page::Settings, _) => "Up/Down move    Confirm use",
             (Page::Keyboard | Page::Gamepad | Page::Mouse, _) => "Confirm to bind    Esc back",
             (Page::Shaders, _) => "Confirm to use    Esc back",
@@ -963,7 +956,6 @@ impl Host {
     fn buttons(&mut self, fast: bool) -> Result<u16> {
         let mut down = 0;
         let mut escape = false;
-        let mut enter = false;
         let mut key = None;
         let mut pad_edge = 0;
         let mut toggle_fullscreen = false;
@@ -973,7 +965,6 @@ impl Host {
                 self.editor_pressed = Some(self.frame)
             }
             escape = w.is_key_down(Key::Escape);
-            enter = w.is_key_down(Key::Enter) || w.is_key_down(Key::NumPadEnter);
             if !w.is_open() {
                 return Err(String::new());
             }
@@ -996,25 +987,19 @@ impl Host {
             } else {
                 0
             };
-            down |= self.menu_arrows.buttons(
+            down |= self.menu_keys.buttons(
                 &self.settings.bindings,
                 self.title_menu || self.game_menu || self.menu.is_some(),
                 |k| w.is_key_down(k),
                 pad,
             );
-            let mouse_menu = self.menu.as_ref().is_some_and(|m| m.page == Page::Mouse);
-            if active && (self.settings.mouse || mouse_menu) {
-                let clicks = self.mouse.poll(
+            if active {
+                down |= self.mouse.poll(
                     w,
                     wide,
                     self.title_menu || self.menu.is_some(),
                     &self.settings.bindings,
                 );
-                if self.settings.mouse {
-                    down |= clicks
-                } else {
-                    self.mouse.active = false
-                }
                 if down & 0x0f00 != 0 {
                     self.mouse.active = false
                 }
@@ -1058,8 +1043,6 @@ impl Host {
         }
         let edge = down & !self.down;
         self.down = down;
-        let entered = enter && !self.enter_held;
-        self.enter_held = enter;
         if self.binding.is_some() {
             self.bind(key, pad_edge, escape);
             self.kept = down;
@@ -1093,9 +1076,7 @@ impl Host {
             }
         }
         if was_open && self.menu.is_some() {
-            if entered && self.enter_confirms() {
-                self.use_menu(0x8000)
-            } else if self.settings.mouse && self.mouse.pressed == Some(0) && edge & 0x8000 != 0 {
+            if self.mouse.pressed == Some(0) && edge & 0x8000 != 0 {
                 let page = self.menu.as_ref().unwrap().page;
                 let rows = self.menu_rows(page).len();
                 let w = self.window.as_ref().unwrap();
@@ -1181,20 +1162,22 @@ mod tests {
     fn port_options_capture_and_reset() {
         let mut h = Host::new(true, true, 100).unwrap();
         h.port_options();
-        for row in 2..=5 {
+        for row in 2..=4 {
             h.choose(Page::Settings, row, "").unwrap();
         }
-        h.choose(Page::Keyboard, 0, "").unwrap();
+        h.open_menu(Page::Keyboard);
+        h.menu.as_mut().unwrap().row = 1;
+        h.choose(Page::Keyboard, 1, "").unwrap();
         h.bind(Some(Key::K), 0, false);
         assert!(h.binding.is_none());
         assert_eq!(h.settings.bindings.keys[0], Key::K);
         h.back();
-        h.choose(Page::Settings, 6, "").unwrap();
+        h.choose(Page::Settings, 5, "").unwrap();
         h.choose(Page::Gamepad, 0, "").unwrap();
         h.bind(None, 1 << 11, false);
         assert_eq!(h.settings.bindings.pad[0], 11);
         h.back();
-        h.choose(Page::Settings, 7, "").unwrap();
+        h.choose(Page::Settings, 6, "").unwrap();
         h.choose(Page::Mouse, 0, "").unwrap();
         h.bind(None, 0, false);
         assert!(h.binding.is_some());
@@ -1206,11 +1189,25 @@ mod tests {
         h.choose(Page::Mouse, 3, "").unwrap();
         assert_eq!(h.settings.bindings.mouse, [0, 1, 2]);
         assert_eq!(h.settings.bindings.pad[0], 11);
-        assert!(h.settings.fullscreen && h.settings.mouse && !h.settings.gamepad);
+        assert!(h.settings.fullscreen && !h.settings.gamepad);
         assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         h.choose(Page::Gamepad, 12, "").unwrap();
         assert_eq!(h.settings.bindings.pad, input::Bindings::default().pad);
         assert_eq!(h.settings.bindings.keys[0], Key::K);
+        h.open_menu(Page::Keyboard);
+        assert_eq!(h.menu_rows(Page::Keyboard)[0].1, "< Custom >");
+        for (edge, name) in [
+            (0x100, "Arrow keys"),
+            (0x100, "WASD"),
+            (0x8000, "Custom"),
+            (0x200, "WASD"),
+        ] {
+            h.use_menu(edge);
+            assert_eq!(h.menu_rows(Page::Keyboard)[0].1, format!("< {name} >"));
+            assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
+        }
+        h.choose(Page::Keyboard, 13, "").unwrap();
+        assert!(h.menu.as_ref().is_some_and(|m| m.row == 4));
     }
     #[test]
     fn exit_asks_first() {
@@ -1233,13 +1230,6 @@ mod tests {
         assert_eq!(play(&[0x8000, 0]), (false, false));
         assert_eq!(play(&[0x2000, 0]), (false, false));
         assert!(play(&[0x800, 0x8000]).0);
-        // Enter always confirms here, but keeps its binding elsewhere.
-        let mut h = Host::new(true, true, 100).unwrap();
-        assert!(!h.enter_confirms());
-        h.open_menu(Page::Settings);
-        assert!(!h.enter_confirms());
-        h.open_menu(Page::Exit);
-        assert!(h.enter_confirms());
     }
     #[test]
     #[ignore = "needs ROM assets"]

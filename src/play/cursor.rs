@@ -51,10 +51,7 @@ impl Game<'_> {
             self.set(p, v)
         }
         self.host.mouse.shape = shape;
-        if start
-            && self.host.settings.mouse
-            && let Some(at) = self.host.mouse.target()
-        {
+        if start && let Some(at) = self.host.mouse.target() {
             for (p, v) in POINTER.into_iter().zip(at) {
                 self.set(p, v)
             }

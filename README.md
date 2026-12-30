@@ -28,6 +28,21 @@ Saves go to `shadowjog.srm` and settings to `shadowjog.cfg`, both in the current
 | `--input=700:Start,900:Down` | Press buttons on these frames, each for one frame |
 | `--capture=50,100` | Save these frames in `target/frames` |
 
+## Keyboard and mouse
+
+Change the keys under **F1 → Keyboard bindings**. On the **Preset** row at the top, Left and Right switch between the two layouts below.
+
+| Action | Arrow keys (default) | WASD |
+|---|---|---|
+| Move | Arrows | W, A, S, D |
+| B: interact, confirm | Z | E |
+| A: weapon | X | Q |
+| X: spell | S | R |
+| Y: shortcut | A | Space |
+| Start: character | Enter | Enter |
+| Select: party, go back | Shift | Shift |
+| L, R | Q, W | Z, X |
+
 ## Controllers
 
 On Windows, the game reads Xbox (XInput) pads, the DualSense and DualSense Edge, the 2026 Steam Controller, and other pads through DirectInput. Turn them on or off and change the buttons under **F1 → Gamepad bindings**. The menu uses Xbox names: on a DualSense, A is Cross, B is Circle, X is Square and Y is Triangle.

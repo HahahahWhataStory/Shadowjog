@@ -24,18 +24,48 @@ pub const BUTTONS: [&str; 16] = [
 ];
 pub const MOUSE_ACTIONS: [&str; 3] = ["Hand", "Weapon", "Magic"];
 pub const MOUSE_BUTTONS: [&str; 3] = ["Left", "Right", "Middle"];
+/// Keyboard layouts to choose from, in host::KEYS order. The first is the default.
+pub const KEY_PRESETS: [(&str, [Key; 12]); 2] = [
+    (
+        "Arrow keys",
+        [
+            KEYS[0].0, KEYS[1].0, KEYS[2].0, KEYS[3].0, KEYS[4].0, KEYS[5].0, KEYS[6].0, KEYS[7].0,
+            KEYS[8].0, KEYS[9].0, KEYS[10].0, KEYS[11].0,
+        ],
+    ),
+    (
+        "WASD",
+        [
+            Key::E,
+            Key::Space,
+            Key::RightShift,
+            Key::Enter,
+            Key::W,
+            Key::S,
+            Key::A,
+            Key::D,
+            Key::Q,
+            Key::R,
+            Key::Z,
+            Key::X,
+        ],
+    ),
+];
 const DEFAULT_PAD: [usize; 12] = [12, 14, 5, 4, 0, 1, 2, 3, 13, 15, 8, 9];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Bindings {
     pub keys: [Key; 12],
+    /// The player's last own layout, kept while a preset is in use.
+    pub custom: Option<[Key; 12]>,
     pub pad: [usize; 12],
     pub mouse: [usize; 3],
 }
 impl Default for Bindings {
     fn default() -> Self {
         Self {
-            keys: KEYS.map(|(k, _)| k),
+            keys: KEY_PRESETS[0].1,
+            custom: None,
             pad: DEFAULT_PAD,
             mouse: [0, 1, 2],
         }
@@ -144,6 +174,29 @@ pub fn keys() -> &'static [Key] {
     ]
 }
 impl Bindings {
+    fn preset(&self) -> Option<usize> {
+        KEY_PRESETS.iter().position(|p| p.1 == self.keys)
+    }
+    pub fn layout(&self) -> &'static str {
+        self.preset().map_or("Custom", |i| KEY_PRESETS[i].0)
+    }
+    fn keep_custom(&mut self) {
+        if self.preset().is_none() {
+            self.custom = Some(self.keys)
+        }
+    }
+    pub fn bind_key(&mut self, row: usize, key: Key) {
+        assign(&mut self.keys, row, key);
+        self.keep_custom()
+    }
+    /// Go to the next or previous layout. The player's own comes after the presets.
+    pub fn switch_layout(&mut self, forward: bool) {
+        let layouts: Vec<_> = KEY_PRESETS.iter().map(|p| p.1).chain(self.custom).collect();
+        let count = layouts.len();
+        let at = self.preset().unwrap_or(count - 1);
+        let step = if forward { 1 } else { count - 1 };
+        self.keys = layouts[(at + step) % count]
+    }
     pub fn load(&mut self, text: &str) {
         for line in text.lines() {
             let Some((name, value)) = line.split_once('=') else {
@@ -164,9 +217,14 @@ impl Bindings {
                 continue;
             };
             match device {
-                "key" => {
+                "key" | "custom" => {
                     if let Some(&k) = keys().iter().find(|k| format!("{k:?}") == value.trim()) {
-                        assign(&mut self.keys, row, k)
+                        let layout = if device == "key" {
+                            &mut self.keys
+                        } else {
+                            self.custom.get_or_insert(KEY_PRESETS[0].1)
+                        };
+                        assign(layout, row, k)
                     }
                 }
                 "pad" => {
@@ -177,6 +235,7 @@ impl Bindings {
                 _ => {}
             }
         }
+        self.keep_custom()
     }
     pub fn write(&self, out: &mut String) {
         use std::fmt::Write;
@@ -186,6 +245,9 @@ impl Bindings {
         for (i, (_, name)) in KEYS.iter().enumerate() {
             writeln!(out, "key.{name}={:?}", self.keys[i]).unwrap();
             writeln!(out, "pad.{name}={}", BUTTONS[self.pad[i]]).unwrap();
+            if let Some(custom) = self.custom {
+                writeln!(out, "custom.{name}={:?}", custom[i]).unwrap();
+            }
         }
     }
     pub fn buttons(&self, pressed: impl Fn(Key) -> bool, pad: u16) -> u16 {
@@ -207,12 +269,18 @@ impl Bindings {
 
 /// Reserve physical arrows for navigation until release. An arrow assigned
 /// to Start, for example, must not confirm a row or open a menu on exit.
+/// Enter pressed in a menu is B until release, whatever it is bound to. Pressed
+/// before, it keeps its binding: opening a menu with it must not confirm a row.
 #[derive(Default)]
-pub(super) struct MenuArrows {
+pub(super) struct MenuKeys {
     held: u16,
+    enter: [bool; 2],
+    confirm: [bool; 2],
 }
 
-impl MenuArrows {
+const ENTER: [Key; 2] = [Key::Enter, Key::NumPadEnter];
+
+impl MenuKeys {
     pub fn buttons(
         &mut self,
         bindings: &Bindings,
@@ -220,8 +288,16 @@ impl MenuArrows {
         pressed: impl Fn(Key) -> bool,
         pad: u16,
     ) -> u16 {
+        for (i, key) in ENTER.into_iter().enumerate() {
+            let down = pressed(key);
+            self.confirm[i] = down && if self.enter[i] { self.confirm[i] } else { menu };
+            self.enter[i] = down;
+        }
+        let confirm = self.confirm;
+        let pressed = |key| pressed(key) && !ENTER.iter().zip(confirm).any(|(&k, c)| c && k == key);
+        let confirm = if confirm.contains(&true) { 0x8000 } else { 0 };
         if !menu && self.held == 0 {
-            return bindings.buttons(pressed, pad);
+            return bindings.buttons(pressed, pad) | confirm;
         }
         let arrows = &KEYS[4..8];
         let mut down = 0;
@@ -241,7 +317,7 @@ impl MenuArrows {
             },
             pad,
         );
-        if menu { bound | down } else { bound }
+        confirm | if menu { bound | down } else { bound }
     }
 }
 
@@ -434,7 +510,7 @@ mod tests {
     fn menu_arrows_and_bound_directions() {
         let mut b = Bindings::default();
         b.load("key.Up=W\nkey.Down=S\nkey.Left=A\nkey.Right=D\nkey.Start=Left");
-        let mut arrows = MenuArrows::default();
+        let mut arrows = MenuKeys::default();
         for (i, bound) in [Key::W, Key::S, Key::A, Key::D].into_iter().enumerate() {
             let arrow = KEYS[i + 4].0;
             let bit = 0x0800 >> i;
@@ -452,6 +528,76 @@ mod tests {
         // Binding S to Down swaps the original X action onto Down.
         assert_eq!(arrows.buttons(&b, false, |k| k == Key::Down, 0), 0x0040);
         assert_eq!(arrows.buttons(&b, false, |k| k == Key::S, 0), 0x0400);
+    }
+    #[test]
+    fn enter_confirms_in_menus() {
+        let start = Bindings::default();
+        let mut back = start;
+        back.bind_key(2, Key::Enter);
+        let mut unbound = start;
+        unbound.bind_key(3, Key::T);
+        for (b, bound) in [(start, 0x1000), (back, 0x2000), (unbound, 0)] {
+            let mut keys = MenuKeys::default();
+            let mut press = |menu, down| keys.buttons(&b, menu, |k| down && k == Key::Enter, 0);
+            // It opens a menu and is still held: nothing is confirmed.
+            assert_eq!(press(false, true), bound);
+            assert_eq!(press(true, true), bound);
+            assert_eq!(press(true, false), 0);
+            // Held from one menu to the next, it stays a single press.
+            assert_eq!(press(true, true), 0x8000);
+            assert_eq!(press(false, true), 0x8000);
+            assert_eq!(press(true, true), 0x8000);
+            assert_eq!(press(false, false), 0);
+            assert_eq!(press(false, true), bound);
+        }
+        let mut keys = MenuKeys::default();
+        assert_eq!(
+            keys.buttons(&start, true, |k| k == Key::NumPadEnter, 0),
+            0x8000
+        );
+    }
+    #[test]
+    fn layouts_switch_and_keep_custom() {
+        let mut b = Bindings::default();
+        let names = |b: &mut Bindings, forward| {
+            b.switch_layout(forward);
+            b.layout()
+        };
+        assert_eq!(names(&mut b, true), "WASD");
+        assert_eq!(names(&mut b, true), "Arrow keys");
+        assert_eq!(names(&mut b, false), "WASD");
+        b.bind_key(0, Key::K);
+        assert_eq!(b.layout(), "Custom");
+        let custom = b.keys;
+        assert_eq!(names(&mut b, true), "Arrow keys");
+        // The own layout is still there after a restart.
+        let mut text = String::new();
+        b.write(&mut text);
+        let mut b = Bindings::default();
+        b.load(&text);
+        assert_eq!(b.layout(), "Arrow keys");
+        assert_eq!(names(&mut b, false), "Custom");
+        assert_eq!(b.keys, custom);
+        assert_eq!(names(&mut b, false), "WASD");
+    }
+    #[test]
+    fn key_presets() {
+        assert_eq!(KEY_PRESETS[0].1, KEYS.map(|(k, _)| k));
+        for (name, layout) in KEY_PRESETS {
+            for (i, key) in layout.iter().enumerate() {
+                assert!(keys().contains(key), "{name}: {key:?} cannot be saved");
+                assert!(!layout[..i].contains(key), "{name}: {key:?} is used twice");
+            }
+            let b = Bindings {
+                keys: layout,
+                ..Default::default()
+            };
+            let mut text = String::new();
+            b.write(&mut text);
+            let mut restored = Bindings::default();
+            restored.load(&text);
+            assert_eq!(b, restored);
+        }
     }
     #[test]
     fn keyboard_and_controller() {
@@ -473,9 +619,9 @@ mod tests {
         s.right_trigger = 255;
         assign(&mut b.pad, 10, 11);
         assert_eq!(b.buttons(|_| false, s.buttons()), 0x8020);
-        assign(&mut b.keys, 0, Key::X);
+        b.bind_key(0, Key::X);
         assert_eq!(b.buttons(|k| k == Key::Z, 0), 0x80);
-        assign(&mut b.keys, 3, Key::LeftShift);
+        b.bind_key(3, Key::LeftShift);
         assert_eq!(b.buttons(|k| k == Key::LeftShift, 0), 0x1000);
         let mut cfg = String::new();
         b.write(&mut cfg);
