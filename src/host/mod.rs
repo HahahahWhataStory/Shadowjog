@@ -42,7 +42,7 @@ pub const MENUS: [(Key, &str, u16); 3] = [
 ];
 /// Frames for which a press of the debug key waits for the game to look.
 const PATIENCE: usize = 15;
-const TITLE: &str = "Shadowjog  |  F1: Port Options   F11: fullscreen   F2: debug   F3: shaders   F8: map editor   Tab: fast   Esc: quit";
+const TITLE: &str = "Shadowjog  |  F1: Port Options   F11: fullscreen   F2: debug   F3: shaders   F8: map editor   Tab: fast   Esc: exit";
 
 /// Let the window have as many pixels as it covers. Otherwise Windows stretches
 /// the picture afterwards.
@@ -311,6 +311,7 @@ impl Page {
             Self::Gamepad => "Gamepad bindings",
             Self::Mouse => "Mouse bindings",
             Self::Shaders => "Shaders",
+            Self::Exit => "Exit game",
         }
     }
 }
@@ -346,6 +347,10 @@ pub struct Host {
     down: u16,
     kept: u16,
     escape_held: bool,
+    /// Whether Enter was down in the last frame, whatever it is bound to.
+    enter_held: bool,
+    /// The player chose to exit.
+    exit: bool,
     /// When the debug key was pressed.
     debug_pressed: Option<usize>,
     editor_pressed: Option<usize>,
@@ -419,6 +424,8 @@ impl Host {
             down: 0,
             kept: 0,
             escape_held: false,
+            enter_held: false,
+            exit: false,
             debug_pressed: None,
             editor_pressed: None,
             settings: Settings::default(),
@@ -583,6 +590,8 @@ impl Host {
     fn open_menu(&mut self, page: Page) {
         let row = match (page, &self.renderer) {
             (Page::Shaders, Some(r)) => renderer::names().iter().position(|n| n == r.effect()),
+            // Leaving by accident would lose progress.
+            (Page::Exit, _) => Some(1),
             _ => None,
         };
         self.menu = Some(Menu {
@@ -698,6 +707,10 @@ impl Host {
                 rows.push(("Back".into(), String::new()));
                 rows
             }
+            Page::Exit => vec![
+                ("Exit".into(), String::new()),
+                ("Cancel".into(), String::new()),
+            ],
             Page::Shaders => self
                 .renderer
                 .as_ref()
@@ -729,6 +742,11 @@ impl Host {
             }
             _ => self.menu = None,
         }
+    }
+
+    /// The way out must not depend on the bindings.
+    fn enter_confirms(&self) -> bool {
+        self.menu.as_ref().is_some_and(|m| m.page == Page::Exit)
     }
 
     fn use_menu(&mut self, edge: u16) {
@@ -772,6 +790,10 @@ impl Host {
 
     fn choose(&mut self, page: Page, row: usize, name: &str) -> Result {
         match (page, row) {
+            (Page::Exit, 0) => {
+                self.exit = true;
+                return Ok(());
+            }
             (Page::Settings, 0) => {
                 if self.renderer.is_none() {
                     return Err("Wide screen needs a graphics card".into());
@@ -873,6 +895,7 @@ impl Host {
             (Page::Settings, _) => "Up/Down move    Confirm use",
             (Page::Keyboard | Page::Gamepad | Page::Mouse, _) => "Confirm to bind    Esc back",
             (Page::Shaders, _) => "Confirm to use    Esc back",
+            (Page::Exit, _) => "Unsaved progress is lost.",
         };
         let note = if menu.note.is_empty() {
             help
@@ -940,6 +963,7 @@ impl Host {
     fn buttons(&mut self, fast: bool) -> Result<u16> {
         let mut down = 0;
         let mut escape = false;
+        let mut enter = false;
         let mut key = None;
         let mut pad_edge = 0;
         let mut toggle_fullscreen = false;
@@ -949,7 +973,8 @@ impl Host {
                 self.editor_pressed = Some(self.frame)
             }
             escape = w.is_key_down(Key::Escape);
-            if !w.is_open() || escape && self.menu.is_none() && !self.escape_held {
+            enter = w.is_key_down(Key::Enter) || w.is_key_down(Key::NumPadEnter);
+            if !w.is_open() {
                 return Err(String::new());
             }
             if let Some(previous) = &mut self.binding {
@@ -1033,6 +1058,8 @@ impl Host {
         }
         let edge = down & !self.down;
         self.down = down;
+        let entered = enter && !self.enter_held;
+        self.enter_held = enter;
         if self.binding.is_some() {
             self.bind(key, pad_edge, escape);
             self.kept = down;
@@ -1043,9 +1070,13 @@ impl Host {
             return Ok(0);
         }
         let was_open = self.menu.is_some();
-        // Escape closes a menu, and has to be let go before it quits.
-        if escape && was_open && !self.escape_held {
-            self.back();
+        // Escape goes back in a menu, and has to be let go before it opens one.
+        if escape && !self.escape_held {
+            if was_open {
+                self.back()
+            } else {
+                self.open_menu(Page::Exit)
+            }
             self.escape_held = true
         }
         self.escape_held &= escape;
@@ -1062,7 +1093,9 @@ impl Host {
             }
         }
         if was_open && self.menu.is_some() {
-            if self.settings.mouse && self.mouse.pressed == Some(0) && edge & 0x8000 != 0 {
+            if entered && self.enter_confirms() {
+                self.use_menu(0x8000)
+            } else if self.settings.mouse && self.mouse.pressed == Some(0) && edge & 0x8000 != 0 {
                 let page = self.menu.as_ref().unwrap().page;
                 let rows = self.menu_rows(page).len();
                 let w = self.window.as_ref().unwrap();
@@ -1081,6 +1114,9 @@ impl Host {
             } else {
                 self.use_menu(edge)
             }
+        }
+        if self.exit {
+            return Err(String::new());
         }
         // What is held in a menu reaches the game only when pressed again.
         if was_open || self.menu.is_some() {
@@ -1175,6 +1211,35 @@ mod tests {
         h.choose(Page::Gamepad, 12, "").unwrap();
         assert_eq!(h.settings.bindings.pad, input::Bindings::default().pad);
         assert_eq!(h.settings.bindings.keys[0], Key::K);
+    }
+    #[test]
+    fn exit_asks_first() {
+        // Press these on a new exit menu, one per frame.
+        let play = |presses: &[u16]| {
+            let mut h = Host::new(true, true, 100).unwrap();
+            h.open_menu(Page::Exit);
+            h.events = presses.iter().copied().enumerate().collect();
+            for _ in presses {
+                if let Err(e) = h.buttons(false) {
+                    assert!(e.is_empty());
+                    return (true, h.menu.is_some());
+                }
+                h.frame += 1
+            }
+            (false, h.menu.is_some())
+        };
+        assert_eq!(play(&[0, 0x800, 0]), (false, true));
+        // Cancel comes first. Going back is the same.
+        assert_eq!(play(&[0x8000, 0]), (false, false));
+        assert_eq!(play(&[0x2000, 0]), (false, false));
+        assert!(play(&[0x800, 0x8000]).0);
+        // Enter always confirms here, but keeps its binding elsewhere.
+        let mut h = Host::new(true, true, 100).unwrap();
+        assert!(!h.enter_confirms());
+        h.open_menu(Page::Settings);
+        assert!(!h.enter_confirms());
+        h.open_menu(Page::Exit);
+        assert!(h.enter_confirms());
     }
     #[test]
     #[ignore = "needs ROM assets"]

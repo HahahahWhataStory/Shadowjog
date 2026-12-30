@@ -1,5 +1,5 @@
-//! The port's own menus: settings with F1 and shaders with F3. The host draws
-//! them over the picture and stops the game meanwhile, so they open anywhere
+//! The port's own menus: settings with F1, shaders with F3 and the way out with
+//! Escape. The host draws them over the picture and stops the game meanwhile, so they open anywhere
 //! and the game does not know about them.
 use crate::assets::{Asset, Assets};
 use crate::devices::picture::HEIGHT;
@@ -20,6 +20,7 @@ pub enum Page {
     Gamepad,
     Mouse,
     Shaders,
+    Exit,
 }
 pub struct Menu {
     pub page: Page,
