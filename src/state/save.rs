@@ -80,9 +80,10 @@ impl Game<'_> {
         }
         let image = std::array::from_fn(|i| self.devices.save_byte(slot * STRIDE + i));
         self.devices.load_image(&image);
+        self.load_heard(slot);
         Ok(self.get(Field::Scene(0)))
     }
-    // Slot padding and the settings at the end stay as they are.
+    // The settings at the end stay as they are. The padding has the topics heard.
     pub(crate) fn store_slot(&mut self, slot: u16) -> crate::Result {
         if slot > 1 {
             return Err(format!("invalid save slot {slot}"));
@@ -95,6 +96,7 @@ impl Game<'_> {
         for (i, b) in data.into_iter().enumerate() {
             self.devices.put_save_byte(addr + i, b)
         }
+        self.store_heard(slot as usize, checksum.to_le_bytes());
         self.devices.sync();
         Ok(())
     }

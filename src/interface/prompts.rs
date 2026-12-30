@@ -2,44 +2,54 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::Asset;
-use crate::interface::windows::{ListMode, Words};
+use crate::interface::windows::{ListMode, Style, Words};
 use crate::scripts::dispatch::Service;
 use crate::state::tables::{KEYWORD_LIST, MENU_COUNTS, MENU_LABELS};
 use crate::state::{Attribute, Field};
 
 impl Game<'_> {
+    /// Choose a topic to ask about in a conversation, by its place in the list
+    /// of learned keywords.
+    pub(crate) fn choose_topic(&mut self, conversation: u16) -> Result<u16> {
+        // Learned keywords end in 255.
+        let mark = self.host.settings.new_topics;
+        let mut styles = vec![];
+        let mut count = 0;
+        loop {
+            let keyword = self.keyword(count);
+            if keyword == 255 {
+                break;
+            }
+            KEYWORD_LIST.set_word(
+                self,
+                2 * count,
+                self.rom.u16(Asset::Keywords + keyword as usize * 2),
+            );
+            styles.push(Style {
+                bold: mark && self.unheard(conversation, keyword),
+                text: None,
+            });
+            count += 1;
+        }
+        KEYWORD_LIST.set_word(self, 2 * count, 0);
+        let choice = if count == 0 {
+            0xffff
+        } else {
+            // Bold letters are a pixel wider.
+            let win = self.window(6, 15, if mark { 15 } else { 14 }, 11)?;
+            let place = (win, 1, 0);
+            let row =
+                self.styled_list(ListMode::Plain, place, KEYWORD_LIST.into(), 9, None, styles)?;
+            self.close_window(win)?;
+            row
+        };
+        if choice == 0xffff {
+            self.set(Field::CloseMenus(0), choice)
+        }
+        Ok(choice)
+    }
     pub(crate) fn prompt(&mut self, entry: Service) -> Result {
         match entry {
-            Service::KeywordPrompt => {
-                // Learned keywords end in 255. The dialog script expects the
-                // position in the learned list, not the global keyword ID.
-                let mut count = 0;
-                loop {
-                    let keyword = self.keyword(count);
-                    if keyword == 255 {
-                        break;
-                    }
-                    KEYWORD_LIST.set_word(
-                        self,
-                        2 * count,
-                        self.rom.u16(Asset::Keywords + keyword as usize * 2),
-                    );
-                    count += 1;
-                }
-                KEYWORD_LIST.set_word(self, 2 * count, 0);
-                let choice = if count == 0 {
-                    0xffff
-                } else {
-                    let win = self.window(6, 15, 14, 11)?;
-                    let row = self.choose(win, KEYWORD_LIST, 9, None)?;
-                    self.close_window(win)?;
-                    row
-                };
-                if choice == 0xffff {
-                    self.set(Field::CloseMenus(0), choice)
-                }
-                self.set(Field::Argument(0), choice);
-            }
             Service::Confirm => {
                 let (x, y) = (self.get(Field::Argument(0)), self.get(Field::Argument(2)));
                 let win = self.window(x, y, 6, 4)?;

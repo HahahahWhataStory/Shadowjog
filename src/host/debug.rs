@@ -159,7 +159,7 @@ impl Game<'_> {
             .map(|file| constants(&file, table))
             .unwrap_or_default()
     }
-    fn plain_text(&self, id: u16) -> String {
+    pub(crate) fn plain_text(&self, id: u16) -> String {
         let text = text::decode(self.rom, id);
         let text = text.into_iter().filter(|c| (32..124).contains(c));
         text.map(char::from).collect()

@@ -509,6 +509,10 @@ impl Game<'_> {
                 self.join_party()?;
                 None
             }
+            // "Use on:" is not worth a flash when the answer is known.
+            Service::Message if self.quick.is_some() && self.get(Field::Argument(12)) == 1 => {
+                Some(0)
+            }
             Service::Message => Some(self.message()?),
             Service::CloseMessages => {
                 self.close_messages()?;

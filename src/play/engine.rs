@@ -84,6 +84,7 @@ impl Game<'_> {
     }
     pub(crate) fn load_scene(&mut self, id: u16) -> Result {
         self.host.mouse.shape = 0;
+        self.quick = None;
         self.mark(&format!("LoadScene ${id:04X}"));
         self.set(Field::Scene(0), id);
         let template = self.enter_world(id)?;
@@ -178,6 +179,17 @@ impl Game<'_> {
         Ok(())
     }
     pub fn engine(&mut self, choice: Choice) -> Result {
+        self.begin(choice)?;
+        while self.tick()? {}
+        self.token = self.byte(Byte::SoundToken);
+        self.devices.frame_events(false, true);
+        self.devices.set_line_channels(0);
+        self.devices.show_map(None);
+        crate::devices::video::reset(&mut self.devices);
+        Ok(())
+    }
+    /// Get everything ready and load the first scene.
+    pub(crate) fn begin(&mut self, choice: Choice) -> Result {
         self.mark(&format!("Engine {choice:?}"));
         if choice != Choice::Demo {
             let music = self.devices.save_byte(crate::state::save::SETTINGS + 2);
@@ -199,6 +211,7 @@ impl Game<'_> {
             Choice::Slot(slot) => self.load_slot(slot)?,
             _ => {
                 self.new_character()?;
+                self.forget_heard();
                 self.set_keyword(0, 255);
                 self.set_keyword(1, 255);
                 self.set(Field::StoryPhase(0), 1);
@@ -212,17 +225,11 @@ impl Game<'_> {
         self.set(Field::LeaveEngine(0), 0);
         self.set(Field::StopEngine(0), 0);
         self.reset_tint();
-        while self.tick()? {}
-        self.token = self.byte(Byte::SoundToken);
-        self.devices.frame_events(false, true);
-        self.devices.set_line_channels(0);
-        self.devices.show_map(None);
-        crate::devices::video::reset(&mut self.devices);
         Ok(())
     }
 
     /// One gameplay update. Blocking operations may span several video frames.
-    fn tick(&mut self) -> Result<bool> {
+    pub(crate) fn tick(&mut self) -> Result<bool> {
         self.next_vblank()?;
         self.tint()?;
         self.cycle_colors()?;

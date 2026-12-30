@@ -12,7 +12,13 @@ use crate::scripts::dispatch::ServiceFlow;
 use crate::scripts::memory::ScriptMemory;
 use crate::scripts::tasks::TASKS;
 use mlua::{Function, HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value};
-use std::{cell::Cell, collections::HashMap, fs, path::Path, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+    rc::Rc,
+};
 
 pub const ORIGINAL_SCRIPTS: u16 = 0x3a8;
 const LAST_CONVERSATION: u16 = 0x8a;
@@ -52,6 +58,8 @@ pub struct Scripts {
     scripts: HashMap<u16, Script>,
     tasks: [Option<Task>; TASKS],
     steps: Rc<Cell<u32>>,
+    /// Services that only read the state, by ID.
+    pure: HashSet<u8>,
     /// Drawn in place of the next compressed text.
     pub text: Option<Vec<u8>>,
     /// Messages added by mods, by number, and changed texts, by the original's ID.
@@ -120,7 +128,7 @@ impl Variable {
             _ => return None,
         })
     }
-    fn read(self, g: &mut Game) -> u16 {
+    pub(crate) fn read(self, g: &mut Game) -> u16 {
         match self {
             Self::Word(f) => g.get(f),
             Self::Low(f) => g.low(f) as u16,
@@ -267,6 +275,13 @@ impl Scripts {
                 return Err(format!("missing Lua behavior {id:03X}"));
             }
         }
+        let services: HashMap<u8, Table> =
+            lua.globals().get("services").map_err(|e| e.to_string())?;
+        let pure = services
+            .into_iter()
+            .filter(|(_, service)| service.get("pure").unwrap_or(false))
+            .map(|(id, _)| id)
+            .collect();
         let (added, changed) = texts(rom, &lua)?;
         let conversations: HashMap<u16, u16> = lua
             .globals()
@@ -288,6 +303,7 @@ impl Scripts {
             conversations,
             tasks: [const { None }; TASKS],
             steps: Rc::default(),
+            pure,
             text: None,
         })
     }
@@ -345,20 +361,38 @@ impl Scripts {
         };
         make().map_err(|e| e.to_string())
     }
+    /// Whether a service only reads the state, as scripts/api/services.lua says.
+    pub(crate) fn only_reads(&self, service: u8) -> bool {
+        self.pure.contains(&service)
+    }
+    /// A script without a task, to see what it would do.
+    pub(crate) fn trial(&self, id: u16) -> Result<(u16, Thread)> {
+        let script = self
+            .scripts
+            .get(&id)
+            .ok_or_else(|| format!("missing Lua script {id:03X}"))?;
+        Ok((id, self.thread(script)?))
+    }
+    pub(crate) fn try_step(&mut self, call: &(u16, Thread), input: &[u16]) -> Result<Request> {
+        let result = self.step(call.0, &call.1, input);
+        self.text = None;
+        Ok(result?.0)
+    }
     /// Run until the next request. Also returns the Lua instructions spent.
     pub fn resume(&mut self, slot: u16, input: &[u16]) -> Result<(Request, u32)> {
         let task = self.tasks[slot as usize / 2]
             .as_ref()
             .ok_or("no script in this task")?;
-        let name = &self.scripts[&task.id].name;
+        let (id, thread) = (task.id, task.thread.clone());
+        self.step(id, &thread, input)
+    }
+    fn step(&mut self, id: u16, thread: &Thread, input: &[u16]) -> Result<(Request, u32)> {
+        let name = &self.scripts[&id].name;
         self.steps.set(0);
         let mut input: MultiValue = input.iter().map(|&v| Value::Integer(v as i64)).collect();
         let request = loop {
-            let output: MultiValue = task
-                .thread
-                .resume(input)
-                .map_err(|e| format!("{name}: {e}"))?;
-            if task.thread.status() != mlua::ThreadStatus::Resumable {
+            let output: MultiValue = thread.resume(input).map_err(|e| format!("{name}: {e}"))?;
+            if thread.status() != mlua::ThreadStatus::Resumable {
                 let value = optional(output.front()).map_err(|e| format!("{name}: result: {e}"))?;
                 break Request::Finish(value);
             }

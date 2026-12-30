@@ -80,14 +80,19 @@ impl Game<'_> {
         }
         self.set(Field::Remote(0), 0);
         let actor = self.get(Field::PointerTarget(0)) as u32;
-        let Some(t) = self.focus_task(actor) else {
+        let task = self.focus_task(actor);
+        if task.is_none() && !self.host.settings.quick_items {
             return Ok(());
-        };
-        let mask = self.get(Field::Status(t));
+        }
+        let mask = task.map_or(0, |t| self.get(Field::Status(t)));
         let player = self.get(Field::Player(0)) as u32;
         let [dx, dy, dz] = POSITION
             .map(|p| (self.get(p(player)).wrapping_sub(self.get(p(actor))) as i16).unsigned_abs());
-        if dx.wrapping_add(dy) > 160 || dz > 128 {
+        let near = dx.wrapping_add(dy) <= 160 && dz <= 128;
+        if !near {
+            if task.is_none() {
+                return Ok(());
+            }
             if buttons != 0x8000 || mask & 0x6002 == 0 {
                 for (i, v) in [2, 2, 12, 3, 0, 0, 60].into_iter().enumerate() {
                     self.set(Field::Argument(2 * i as u32), v)
@@ -99,14 +104,15 @@ impl Game<'_> {
             self.set(Field::Remote(0), mask & 0x6682)
         }
         let actions = mask & 0x67f2;
-        if actions == 0 {
+        let items = if near && buttons & 0x8000 != 0 {
+            self.quick_items(actor as u16)?
+        } else {
+            vec![]
+        };
+        if actions == 0 && items.is_empty() {
             return Ok(());
         }
-        if buttons & 0x8000 != 0
-            && !self.world.actions.is_empty()
-            && dx.wrapping_add(dy) <= 160
-            && dz <= 128
-        {
+        if buttons & 0x8000 != 0 && !self.world.actions.is_empty() && near {
             let item = self.get(Field::Item(actor));
             if let Some(&(_, _, action)) = self
                 .world
@@ -125,7 +131,12 @@ impl Game<'_> {
             }
         }
         let event = if buttons & 0x8000 != 0 {
-            let chosen = self.choose_verb(actions)?;
+            let (chosen, item) = self.choose_action(actions, &items)?;
+            if let Some(item) = item {
+                self.hide_cursor()?;
+                self.controller_edges()?;
+                return self.use_quick_item(item, actor as u16);
+            }
             if chosen & 2 == 0 {
                 chosen
             } else {

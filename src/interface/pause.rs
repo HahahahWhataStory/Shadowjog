@@ -40,6 +40,7 @@ impl Game<'_> {
     }
     pub(crate) fn pause(&mut self, entry: Service) -> Result {
         let shortcut = entry == Service::Shortcut;
+        self.quick = None;
         let requested = self.get(Field::Argument(0));
         self.set(Field::Shortcut(0), if shortcut { 0xffff } else { 0 });
         self.menu_volume(0x2f2f)?;
@@ -274,6 +275,15 @@ impl Game<'_> {
         self.label(name)
     }
     fn use_item(&mut self, object: u16) -> Result {
+        self.spawn_item(object)?;
+        self.item_task()?;
+        if self.get(Field::CloseMenus(0)) == 0 {
+            self.show_equipment()?
+        }
+        Ok(())
+    }
+    /// An item in use is an actor with a script where its owner is.
+    pub(crate) fn spawn_item(&mut self, object: u16) -> Result {
         let actor = self.get(Field::MenuActor(0)) as u32;
         let p = Asset::Objects + object as usize;
         for (coord, arg) in POSITION.into_iter().zip([2, 4, 6]) {
@@ -291,10 +301,6 @@ impl Game<'_> {
         self.set(Field::Layer(slot), (flags & 0xc0).rotate_left(9));
         let record = self.rom.object_record(object);
         self.set(Field::Record(slot), record.0);
-        self.item_task()?;
-        if self.get(Field::CloseMenus(0)) == 0 {
-            self.show_equipment()?
-        }
         Ok(())
     }
     fn item_task(&mut self) -> Result {

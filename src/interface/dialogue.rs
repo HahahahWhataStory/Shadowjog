@@ -216,13 +216,15 @@ impl Game<'_> {
                 if self.keyword(0) == 255 {
                     continue;
                 }
-                self.prompt(Service::KeywordPrompt)?;
+                let row = self.choose_topic(id)?;
                 if self.get(Field::CloseMenus(0)) != 0 {
                     break;
                 }
-                let row = self.get(Field::Argument(0));
                 self.keyword(row as u32)
             };
+            if borrowed.is_none() {
+                self.hear(id, topic)
+            }
             reply(self, topic)?;
             if self.get(Field::CloseMenus(0)) != 0 {
                 break;

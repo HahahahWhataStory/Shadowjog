@@ -240,6 +240,10 @@ mod density {
 pub struct Settings {
     pub wide: bool,
     pub instant_text: bool,
+    /// Topics with a reply that the player has not heard are bold.
+    pub new_topics: bool,
+    /// The menu of an actor has the items that work on it.
+    pub quick_items: bool,
     pub fullscreen: bool,
     pub gamepad: bool,
     pub bindings: input::Bindings,
@@ -249,6 +253,8 @@ impl Default for Settings {
         Self {
             wide: false,
             instant_text: false,
+            new_topics: false,
+            quick_items: false,
             fullscreen: false,
             gamepad: true,
             bindings: Default::default(),
@@ -267,6 +273,8 @@ impl Settings {
         let mut settings = Self {
             wide: value("screen").as_deref() == Some("wide"),
             instant_text: value("text").as_deref() == Some("instant"),
+            new_topics: value("new_topics").as_deref() == Some("on"),
+            quick_items: value("quick_items").as_deref() == Some("on"),
             fullscreen: value("display").as_deref() == Some("borderless"),
             gamepad: value("gamepad").as_deref() != Some("off"),
             bindings: Default::default(),
@@ -288,7 +296,12 @@ impl Settings {
             "windowed"
         };
         let on = |b| if b { "on" } else { "off" };
-        lines += &format!("display={display}\ngamepad={}\n", on(self.gamepad));
+        lines += &format!(
+            "display={display}\ngamepad={}\nnew_topics={}\nquick_items={}\n",
+            on(self.gamepad),
+            on(self.new_topics),
+            on(self.quick_items)
+        );
         self.bindings.write(&mut lines);
         if let Some(shader) = shader {
             lines += &format!("shader={shader}\n")
@@ -630,6 +643,8 @@ impl Host {
                     },
                 ),
                 ("Instant text".into(), on(s.instant_text)),
+                ("New topics are bold".into(), on(s.new_topics)),
+                ("Quick item actions".into(), on(s.quick_items)),
                 (
                     "Display".into(),
                     if s.fullscreen {
@@ -725,9 +740,9 @@ impl Host {
                 self.menu = Some(Menu {
                     page: Page::Settings,
                     row: match page {
-                        Page::Keyboard => 4,
-                        Page::Gamepad => 5,
-                        _ => 6,
+                        Page::Keyboard => 6,
+                        Page::Gamepad => 7,
+                        _ => 8,
                     },
                     note: String::new(),
                 })
@@ -759,7 +774,7 @@ impl Host {
             menu.note.clear();
             return;
         }
-        let sideways = matches!((page, row), (Page::Settings, 0..=3) | (Page::Keyboard, 0));
+        let sideways = matches!((page, row), (Page::Settings, 0..=5) | (Page::Keyboard, 0));
         if row >= rows.len() || (edge & 0xd0c0 == 0 && !(sideways && edge & 0x300 != 0)) {
             return;
         }
@@ -809,10 +824,22 @@ impl Host {
                     self.settings.instant_text
                 )
             }
-            (Page::Settings, 2) => self.set_fullscreen(!self.settings.fullscreen)?,
-            (Page::Settings, 3) => self.settings.gamepad ^= true,
-            (Page::Settings, 4..=6) => {
-                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 4]);
+            (Page::Settings, 2) => {
+                self.settings.new_topics ^= true;
+                println!("{:5} New topics: {}", self.time(), self.settings.new_topics)
+            }
+            (Page::Settings, 3) => {
+                self.settings.quick_items ^= true;
+                println!(
+                    "{:5} Quick items: {}",
+                    self.time(),
+                    self.settings.quick_items
+                )
+            }
+            (Page::Settings, 4) => self.set_fullscreen(!self.settings.fullscreen)?,
+            (Page::Settings, 5) => self.settings.gamepad ^= true,
+            (Page::Settings, 6..=8) => {
+                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 6]);
                 return Ok(());
             }
             (Page::Keyboard, 1..=12) | (Page::Gamepad, 0..=11) | (Page::Mouse, 0..=2) => {
@@ -1162,7 +1189,7 @@ mod tests {
     fn port_options_capture_and_reset() {
         let mut h = Host::new(true, true, 100).unwrap();
         h.port_options();
-        for row in 2..=4 {
+        for row in 2..=6 {
             h.choose(Page::Settings, row, "").unwrap();
         }
         h.open_menu(Page::Keyboard);
@@ -1172,12 +1199,12 @@ mod tests {
         assert!(h.binding.is_none());
         assert_eq!(h.settings.bindings.keys[0], Key::K);
         h.back();
-        h.choose(Page::Settings, 5, "").unwrap();
+        h.choose(Page::Settings, 7, "").unwrap();
         h.choose(Page::Gamepad, 0, "").unwrap();
         h.bind(None, 1 << 11, false);
         assert_eq!(h.settings.bindings.pad[0], 11);
         h.back();
-        h.choose(Page::Settings, 6, "").unwrap();
+        h.choose(Page::Settings, 8, "").unwrap();
         h.choose(Page::Mouse, 0, "").unwrap();
         h.bind(None, 0, false);
         assert!(h.binding.is_some());
@@ -1190,6 +1217,7 @@ mod tests {
         assert_eq!(h.settings.bindings.mouse, [0, 1, 2]);
         assert_eq!(h.settings.bindings.pad[0], 11);
         assert!(h.settings.fullscreen && !h.settings.gamepad);
+        assert!(h.settings.new_topics && h.settings.quick_items);
         assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         h.choose(Page::Gamepad, 12, "").unwrap();
         assert_eq!(h.settings.bindings.pad, input::Bindings::default().pad);
@@ -1207,7 +1235,7 @@ mod tests {
             assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         }
         h.choose(Page::Keyboard, 13, "").unwrap();
-        assert!(h.menu.as_ref().is_some_and(|m| m.row == 4));
+        assert!(h.menu.as_ref().is_some_and(|m| m.row == 6));
     }
     #[test]
     fn exit_asks_first() {

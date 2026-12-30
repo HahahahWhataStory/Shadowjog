@@ -40,6 +40,13 @@ impl Words {
         }
     }
 }
+/// How a label looks that is not just its text.
+#[derive(Clone, Default)]
+pub(crate) struct Style {
+    pub bold: bool,
+    /// Drawn in its place.
+    pub text: Option<String>,
+}
 struct List {
     window: u16,
     x: u16,
@@ -47,6 +54,7 @@ struct List {
     rows: usize,
     labels: Vec<u16>,
     extra: Vec<u16>,
+    styles: Vec<Style>,
     mode: ListMode,
 }
 impl List {
@@ -56,7 +64,14 @@ impl List {
         let last_row = g.get(Field::Height(win)) - 3;
         for (row, &label) in self.labels.iter().skip(top).take(self.rows).enumerate() {
             g.position(self.window, self.x, self.y + row as u16);
-            g.label(label)?;
+            let style = self.styles.get(top + row).cloned().unwrap_or_default();
+            if let (Some(text), Some(scripts)) = (style.text, &mut g.scripts) {
+                scripts.text = Some(text.into_bytes())
+            }
+            g.bold = style.bold;
+            let drawn = g.label(label);
+            g.bold = false;
+            drawn?;
             if matches!(self.mode, ListMode::Quantity | ListMode::Preselected(_))
                 && self.extra[top + row] != 0
             {
@@ -282,7 +297,19 @@ impl Game<'_> {
         rows: u16,
         extra: Option<Words>,
     ) -> Result<u16> {
-        self.with_menu_input(|g| g.choose_row(mode, place, labels, rows, extra))
+        self.styled_list(mode, place, labels, rows, extra, vec![])
+    }
+    /// A list with styles for its first labels.
+    pub(crate) fn styled_list(
+        &mut self,
+        mode: ListMode,
+        place: (u16, u16, u16),
+        labels: Words,
+        rows: u16,
+        extra: Option<Words>,
+        styles: Vec<Style>,
+    ) -> Result<u16> {
+        self.with_menu_input(|g| g.choose_row(mode, place, labels, rows, extra, styles))
     }
     fn choose_row(
         &mut self,
@@ -292,6 +319,7 @@ impl Game<'_> {
         labels: Words,
         rows: u16,
         extra: Option<Words>,
+        styles: Vec<Style>,
     ) -> Result<u16> {
         for (i, v) in [win, x, y, rows].into_iter().enumerate() {
             self.set(Field::Argument(i as u32 * 2), v)
@@ -305,6 +333,7 @@ impl Game<'_> {
             rows: rows as usize,
             labels: vec![],
             extra: vec![],
+            styles,
             mode,
         };
         for i in 0..=255 {

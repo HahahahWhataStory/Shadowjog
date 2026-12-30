@@ -60,8 +60,9 @@ impl Game<'_> {
         }
         let win = self.get(Field::Argument(0)) as u32;
         self.begin_line(win);
+        let bold = if self.bold { BOLD } else { 0 };
         let style = self.get(Field::TextStyle(win));
-        self.set(LOOK, style);
+        self.set(LOOK, style | bold as u16);
         self.set(DONE, 0);
         // Keep what is already in a tile that is half used.
         self.send_tiles(Field::FetchTile(0))?;
@@ -104,7 +105,7 @@ impl Game<'_> {
                 }
                 if space {
                     let look = self.low(LOOK);
-                    self.set_low(LOOK, look & !BOLD);
+                    self.set_low(LOOK, look & !BOLD | bold);
                     break;
                 }
                 first = false

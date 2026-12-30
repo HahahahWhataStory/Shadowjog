@@ -51,6 +51,10 @@ struct Game<'a> {
     active_map: Option<assets::patches::Document>,
     world: assets::world::Runtime,
     debug: host::debug::Debug,
+    heard: interface::topics::Heard,
+    /// Text is being drawn in bold.
+    bold: bool,
+    quick: Option<play::quick::Quick>,
 }
 impl<'a> Game<'a> {
     fn new(bytes: &'a std::sync::Arc<assets::Catalog>, devices: Devices, mut host: Host) -> Self {
@@ -71,6 +75,9 @@ impl<'a> Game<'a> {
             active_map: None,
             world: Default::default(),
             debug: Default::default(),
+            heard: Default::default(),
+            bold: false,
+            quick: None,
         }
     }
 }
@@ -165,7 +172,7 @@ impl Game<'_> {
         let save = self.devices.backup();
         self.devices = Devices::new(rom, Some(&save));
         (self.token, self.bank, self.in_engine) = (0, assets::Place::linked(0, 0), false);
-        (self.instant, self.debug.open) = (false, false);
+        (self.instant, self.debug.open, self.bold) = (false, false, false);
         self.beside.clear();
         self.host.title_menu = false;
         self.host.powered = self.host.frame;
@@ -260,6 +267,8 @@ fn start() -> Result {
     let (mut settings, effect) = host::Settings::from_text(&kept);
     settings.wide |= flag("--wide");
     settings.instant_text |= flag("--instant-text");
+    settings.new_topics |= flag("--new-topics");
+    settings.quick_items |= flag("--quick-items");
     // A shader or a wide picture needs the graphics card, also without a window.
     let shader = value("--shader=");
     if !flag("--software") && (!headless || shader.is_some() || settings.wide) {

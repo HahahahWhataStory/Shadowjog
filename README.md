@@ -22,6 +22,7 @@ Saves go to `shadowjog.srm` and settings to `shadowjog.cfg`, both in the current
 | `--extract=ROM` | Extract this ROM again and stop |
 | `--save=FILE` | Use another save file |
 | `--wide`, `--instant-text`, `--shader=NAME` | Start with widescreen, instant text or a shader |
+| `--new-topics`, `--quick-items` | Start with hints for new topics or quick item actions |
 | `--software` | Draw without a graphics card |
 | `--mute` | No sound |
 | `--headless --frames=N` | Play N frames without a window and stop |
@@ -42,6 +43,15 @@ Change the keys under **F1 → Keyboard bindings**. On the **Preset** row at the
 | Start: character | Enter | Enter |
 | Select: party, go back | Shift | Shift |
 | L, R | Q, W | Z, X |
+
+## Optional help
+
+Both are off at first. Turn them on under **F1**.
+
+- **New topics are bold**: under **Ask about**, a topic is bold while the person has a reply of their own to it that you have not heard. What you have heard is kept in each saved game, in a part of the slot that the original does not use. Topics are not marked in conversations that a mod adds.
+- **Quick item actions**: the menu of a person or thing also lists what you carry that works on it, such as **Give Iced Tea**. Items that would only get you a refusal are left out, and so are weapons, armor, grenades and healing, which work on many targets. Use those from the inventory.
+
+To find out what works, the game runs the item's script without its effects each time you open such a menu. This includes scripts from mods.
 
 ## Controllers
 

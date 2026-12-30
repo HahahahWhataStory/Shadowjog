@@ -3,7 +3,8 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::Asset;
-use crate::interface::windows::{ListMode, Words};
+use crate::interface::windows::{ListMode, Style, Words};
+use crate::play::quick::{GIVE, QuickItem};
 use crate::scripts::dispatch::Service;
 use crate::state::tables::Source;
 use crate::state::{Field, POSITION, SCROLL};
@@ -14,6 +15,8 @@ const POINTER: [Field; 2] = [Field::PointerPosition(0), Field::PointerPosition(2
 const GRIP: [Field; 2] = [Field::Grip(0), Field::Grip(2)];
 const ORIGIN: [Field; 2] = [Field::PointerOrigin(0), Field::PointerOrigin(2)];
 const NONE: u16 = 0xffff;
+/// Actions there is room for.
+const ROWS: usize = 11;
 
 pub(crate) const HAND: u16 = 0xffff;
 pub(crate) const WEAPON: u16 = 0xfffe;
@@ -322,7 +325,15 @@ impl Game<'_> {
     }
 
     /// Offer the actions an actor listens for. Zero without a choice.
-    pub(crate) fn choose_verb(&mut self, events: u16) -> Result<u16> {
+    fn choose_verb(&mut self, events: u16) -> Result<u16> {
+        Ok(self.choose_action(events, &[])?.0)
+    }
+    /// The same, with items that work on the actor. Returns an event or an item.
+    pub(crate) fn choose_action<'a>(
+        &mut self,
+        events: u16,
+        items: &'a [QuickItem],
+    ) -> Result<(u16, Option<&'a QuickItem>)> {
         // Events, label and the button that picks it directly.
         const VERBS: [(u16, u16, u16); 10] = [
             (0x80, 0x7117, 0x20),
@@ -352,21 +363,59 @@ impl Game<'_> {
             self.set(Field::VerbEvent(i), event);
             self.set(Field::VerbButton(i), button)
         }
-        self.drawing_time(900)?;
-        if verbs.len() < 2 {
-            return Ok(0);
+        let mut styles = vec![Style::default(); verbs.len()];
+        let mut width = 11;
+        let items = &items[..items.len().min(ROWS - verbs.len())];
+        for (i, item) in items.iter().enumerate() {
+            let i = 2 * (verbs.len() + i) as u32;
+            self.set(Field::VerbLabel(i), item.label);
+            self.set(Field::VerbButton(i), 0);
+            let verb = if item.verb == GIVE { 0x7113 } else { 0x7121 };
+            let [verb, name] = [verb, item.label].map(|id| {
+                // A mod may have renamed it.
+                let changed = self.scripts.as_mut().and_then(|s| s.replacement(id));
+                changed.map_or_else(
+                    || self.plain_text(id),
+                    |text| String::from_utf8_lossy(&text).into_owned(),
+                )
+            });
+            let text = format!("{} {}", verb.trim(), name.trim());
+            let pixels: u16 = text.bytes().map(|c| self.letter_width(c)).sum();
+            styles.push(Style {
+                bold: false,
+                text: Some(text),
+            });
+            // The border, the marker and a little space.
+            width = width.max(pixels.div_ceil(8) + 4)
         }
-        self.set(Field::VerbLabel(2 * verbs.len() as u32), 0);
-        let window = self.window(12, 3, 11, verbs.len() as u16 + 2)?;
+        self.drawing_time(900)?;
+        let count = verbs.len() + items.len();
+        if count < 2 {
+            return Ok((0, None));
+        }
+        self.set(Field::VerbLabel(2 * count as u32), 0);
+        let height = if items.is_empty() {
+            count
+        } else {
+            count.min(8)
+        };
+        let window = self.window(12, 3, width.min(30), height as u16 + 2)?;
         self.set(Field::Temp3(0), window);
         let labels = Words::Field(Field::VerbLabel);
         let buttons = Words::Field(Field::VerbButton);
-        let choice = self.list(ListMode::Hotkey, (window, 1, 0), labels, 8, Some(buttons))?;
+        let place = (window, 1, 0);
+        let choice = self.styled_list(ListMode::Hotkey, place, labels, 8, Some(buttons), styles)?;
         let choice = if choice == NONE { 0 } else { choice };
-        let event = self.get(Field::VerbEvent(2 * choice as u32));
+        let item = (choice as usize)
+            .checked_sub(verbs.len())
+            .map(|i| &items[i]);
+        let event = match item {
+            Some(_) => 0,
+            None => self.get(Field::VerbEvent(2 * choice as u32)),
+        };
         self.close_window(window)?;
         self.set(Field::Remote(0), 0);
-        Ok(event)
+        Ok((event, item))
     }
 
     pub(crate) fn cursor_service(&mut self, entry: Service, a: u32) -> Result<bool> {
@@ -394,13 +443,19 @@ impl Game<'_> {
             }
             Service::PickTargetAny => Some(self.pick_any()?),
             Service::PickTarget => Some(self.pick_target()?),
-            Service::PickNearbyActor => Some(self.pick_nearby()?),
+            Service::PickNearbyActor => Some(match self.quick_target() {
+                Some(target) => target,
+                None => self.pick_nearby()?,
+            }),
             Service::PickNearbyQuietly | Service::PickNearbyObject | Service::PickNearby => {
                 // Two of them also let the player pick themselves.
                 if entry != Service::PickNearbyObject {
                     self.set(Field::PlayerSelectable(0), NONE)
                 }
-                let mut choice = self.pick_nearby()?;
+                let mut choice = match self.quick_target() {
+                    Some(target) => target,
+                    None => self.pick_nearby()?,
+                };
                 if entry != Service::PickNearbyQuietly && choice < 0x8000 {
                     choice = self.get(Field::Item(choice as u32))
                 }
@@ -415,7 +470,10 @@ impl Game<'_> {
             }
             Service::ChooseVerb => {
                 self.set(Field::Remote(0), 0);
-                Some(self.choose_verb(a as u16)?)
+                Some(match self.quick_verb(a as u16) {
+                    Some(verb) => verb,
+                    None => self.choose_verb(a as u16)?,
+                })
             }
             Service::CloseInventory => {
                 self.close_portraits()?;

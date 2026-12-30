@@ -8,7 +8,7 @@ macro_rules! services {
         pub(crate) enum Service {
             $($name,)+
             // Internal menu actions with no script ID.
-            Shortcut, KeywordPrompt,
+            Shortcut,
         }
         impl Service {
             pub(crate) const ALL: [Self;219]=[$(Self::$name,)+];

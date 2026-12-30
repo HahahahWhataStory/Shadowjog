@@ -5,6 +5,7 @@ pub(crate) mod cursor;
 pub(crate) mod effects;
 pub(crate) mod engine;
 pub(crate) mod gameplay;
+pub(crate) mod quick;
 pub(crate) mod services;
 pub(crate) mod setup;
 pub(crate) mod sound;
