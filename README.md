@@ -150,11 +150,11 @@ For a portrait conversation, see [the registration and reply script](tests/mods/
 Put a plain Lua file and its music in the same folder. This example replaces the music in both playable morgue scenes.
 
 ```lua
-register_scene_music(SCENE.morgue_003, "cold_storage.spc")
-register_scene_music(SCENE.morgue_012, "cold_storage.spc")
+register_scene_music(SCENE.morgue_003, "jazz.spc")
+register_scene_music(SCENE.morgue_012, "jazz.spc")
 ```
 
-A running behavior can also call `play_music("alarm.ogg")` and `stop_music()`. Use a filename next to the behavior script. Recordings loop automatically. SPC files follow their own programs. See the [music API](src/extract/api/README.md#music) for supported formats and an example. To edit the included score or instruments, change [the generator](tools/cold_storage.py) and run `python3 tools/cold_storage.py`.
+A running behavior can also call `play_music("alarm.ogg")` and `stop_music()`. Use a filename next to the behavior script. Recordings loop automatically. SPC files follow their own programs. See the [music API](src/extract/api/README.md#music) for supported formats and an example. For a sample track, copy [Night Transfer](tests/fixtures/jazz.spc) beside your Lua file. Run `python3 tests/fixtures/jazz.py` to rebuild this test fixture from its original score and synthesized instruments.
 
 ## Tile editor
 

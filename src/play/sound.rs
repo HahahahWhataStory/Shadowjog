@@ -278,7 +278,19 @@ mod tests {
     #[ignore = "needs ROM assets"]
     fn morgue_music_follows_scene_and_settings() {
         let mut g = crate::test_game(usize::MAX);
-        g.mods = Some("mods/morgue".into());
+        let dir =
+            std::env::temp_dir().join(format!("shadowjog-{}-scene-music", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy("tests/fixtures/jazz.spc", dir.join("jazz.spc")).unwrap();
+        std::fs::write(
+            dir.join("music.lua"),
+            r#"
+            register_scene_music(SCENE.morgue_003, "jazz.spc")
+            register_scene_music(SCENE.morgue_012, "jazz.spc")
+        "#,
+        )
+        .unwrap();
+        g.mods = Some(dir.clone());
         g.scripts = Some(g.load_scripts().unwrap());
         g.devices.enable_fast_assets();
         g.devices.frame_events(false, true);
@@ -301,5 +313,6 @@ mod tests {
         g.load_scene(3).unwrap();
         assert!(g.devices.music.player.is_none());
         assert_eq!(g.get(Field::ActiveTrack(0)), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

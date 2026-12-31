@@ -269,8 +269,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn morgue_spc_plays_over_effects() {
-        let path = Path::new("mods/morgue/cold_storage.spc");
+    fn jazz_spc_plays_over_effects() {
+        let path = Path::new("tests/fixtures/jazz.spc");
         let mut music = Music {
             player: Some(Player::open(path).unwrap()),
             playing: true,

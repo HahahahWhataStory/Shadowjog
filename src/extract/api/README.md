@@ -32,11 +32,11 @@ A changed text changes wherever it appears. The names are in `text`. Texts can h
 
 Place a music file beside the Lua file that uses it. Pass just the filename, without folders. Supported formats are SPC v0.30, PCM WAV, MP3, Ogg Vorbis and FLAC. Use mono or stereo recordings. Recordings repeat until replaced or stopped. SPC playback follows the program inside the file, including its loop points.
 
-Call `register_scene_music(scene, filename)` at the top level of a plain Lua file such as `mods/morgue/music.lua`. The last registration for a scene wins. The track starts on entry and ends when leaving that scene. Press F5 during play to reload registrations and restart the scene.
+Call `register_scene_music(scene, filename)` at the top level of a plain Lua file such as `mods/music.lua`. The last registration for a scene wins. The track starts on entry and ends when leaving that scene. Press F5 during play to reload registrations and restart the scene.
 
 ```lua
-register_scene_music(SCENE.morgue_003, "cold_storage.spc")
-register_scene_music(SCENE.morgue_012, "cold_storage.spc")
+register_scene_music(SCENE.morgue_003, "jazz.spc")
+register_scene_music(SCENE.morgue_012, "jazz.spc")
 ```
 
 Inside a running behavior, `play_music(filename)` replaces the current music immediately. `stop_music()` silences the music and leaves sound effects alone. For example, an area trigger can run this behavior with `warning.wav` and `quiet.flac` next to it.

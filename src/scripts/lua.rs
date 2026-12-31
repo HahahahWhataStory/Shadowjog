@@ -211,19 +211,41 @@ fn lua_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result {
     Ok(())
 }
 
+/// Only top-level scripts can register scene music. Resolve each filename
+/// relative to the script that registered it.
+fn run_plain(
+    lua: &Lua,
+    path: &Path,
+    chunk: mlua::Chunk,
+    scene_music: &mut HashMap<u16, PathBuf>,
+) -> Result {
+    let globals = lua.globals();
+    lua.scope(|scope| {
+        let register = scope.create_function_mut(|_, (scene, file): (u16, String)| {
+            let file = music_path(path, &file).map_err(mlua::Error::runtime)?;
+            // Validate before committing a reload, without retaining open files.
+            crate::devices::music::Player::open(&file).map_err(mlua::Error::runtime)?;
+            scene_music.insert(scene, file);
+            Ok(())
+        })?;
+        globals.raw_set("register_scene_music", register)?;
+        chunk.exec()?;
+        globals.raw_set("register_scene_music", Value::Nil)
+    })
+    .map_err(|e| e.to_string())
+}
+
 impl Scripts {
     /// Load dir/api, then every script below dir. Files in mods replace scripts
     /// with the same ID. Those without an ID are run once, for shared functions.
     pub fn load(rom: Assets, dir: &Path, mods: Option<&Path>) -> Result<Self> {
         let libraries = StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::MATH;
         let lua = Lua::new_with(libraries, LuaOptions::default()).map_err(|e| e.to_string())?;
-        let run = |path: &Path| -> Result<Value> {
+        let chunk = |path: &Path| -> Result<mlua::Chunk> {
             let source = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            lua.load(source)
-                .set_name(format!("@{}", path.display()))
-                .eval()
-                .map_err(|e| e.to_string())
+            Ok(lua.load(source).set_name(format!("@{}", path.display())))
         };
+        let run = |path: &Path| chunk(path)?.eval::<Value>().map_err(|e| e.to_string());
         for (name, source) in [("@runtime.lua", RUNTIME), ("@variables.lua", VARIABLES)] {
             (lua.load(source).set_name(name).exec()).map_err(|e| e.to_string())?
         }
@@ -266,19 +288,7 @@ impl Scripts {
         lua.load("seal()").exec().map_err(|e| e.to_string())?;
         let mut scene_music = HashMap::new();
         for path in plain {
-            lua.scope(|scope| {
-                let register = scope.create_function_mut(|_, (scene, file): (u16, String)| {
-                    let file = music_path(&path, &file).map_err(mlua::Error::runtime)?;
-                    // Validate before committing a reload, without retaining open files.
-                    crate::devices::music::Player::open(&file).map_err(mlua::Error::runtime)?;
-                    scene_music.insert(scene, file);
-                    Ok(())
-                })?;
-                globals.raw_set("register_scene_music", register)?;
-                run(&path).map_err(mlua::Error::runtime)?;
-                globals.raw_set("register_scene_music", Value::Nil)
-            })
-            .map_err(|e| e.to_string())?;
+            run_plain(&lua, &path, chunk(&path)?, &mut scene_music)?;
         }
         let mut scripts = HashMap::new();
         for (id, name, path) in found {
@@ -655,12 +665,34 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn lua_replaces_scene_music_without_game_assets() {
+        let lua = Lua::new();
+        let script = Path::new("tests/fixtures/music.lua");
+        let mut tracks = HashMap::from([(3, PathBuf::from("previous.spc"))]);
+        let chunk = lua.load(
+            r#"
+            assert(not pcall(register_scene_music, 3, "../jazz.spc"))
+            register_scene_music(3, "jazz.spc")
+            assert(not pcall(register_scene_music, 3, "missing.spc"))
+        "#,
+        );
+        run_plain(&lua, script, chunk, &mut tracks).unwrap();
+        assert_eq!(tracks[&3], Path::new("tests/fixtures/jazz.spc"));
+        assert!(
+            lua.globals()
+                .get::<Value>("register_scene_music")
+                .unwrap()
+                .is_nil()
+        );
+    }
+
+    #[test]
     #[ignore = "needs ROM assets"]
     fn lua_music_uses_the_behavior_directory() {
         let dir = std::env::temp_dir().join(format!("shadowjog-{}-music", std::process::id()));
         let nested = dir.join("room");
         fs::create_dir_all(&nested).unwrap();
-        fs::copy("mods/morgue/cold_storage.spc", nested.join("test.spc")).unwrap();
+        fs::copy("tests/fixtures/jazz.spc", nested.join("test.spc")).unwrap();
         fs::write(
             nested.join("music_1000.lua"),
             r#"
