@@ -131,6 +131,8 @@ pub struct Map {
     pub map_id: u16,
     /// Only built for maps with a registered effect.
     pub sources: Option<Rc<[TileSources]>>,
+    /// Packed meshes, if the effect asks for them.
+    pub surfaces: Option<Rc<[u32]>>,
     pub effect: Option<crate::scripts::effects::Snapshot>,
     pub camera: [i32; 2],
     /// Windows cover the whole screen, so the sides are black.

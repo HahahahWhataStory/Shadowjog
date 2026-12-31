@@ -43,6 +43,7 @@ impl Game<'_> {
             g.devices.show_map(Some(Map {
                 map_id: g.map_id,
                 sources: None,
+                surfaces: None,
                 scene_id,
                 effect: None,
                 cells,

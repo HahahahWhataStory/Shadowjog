@@ -29,9 +29,16 @@ struct Part {
     priority: u16,
 }
 
-/// Bounds of scenery without boxes, near corner first.
+/// Bounds of one picture of the scenery, near corner first.
+#[derive(Clone)]
 pub(crate) struct Boxless {
     pub upright: bool,
+    /// All of it is as far from the viewer, such as the top of a tree.
+    pub card: bool,
+    /// A card with the outline of a floor tile. Its corners are empty.
+    pub tile: bool,
+    /// Its shape has boxes, which may still be smaller than the picture.
+    pub boxed: bool,
     pub bounds: [u16; 6],
 }
 
@@ -144,10 +151,11 @@ impl Game<'_> {
             .filter(|&tile| tile != 0)
             .collect())
     }
-    /// Scenery on the map just loaded that has no boxes, for the editor. A
+    /// The pictures of all scenery on the map just loaded, for the editor. A
     /// picture with a depth for each column stands upright, such as an upper
     /// wall. One with a depth for each tile lies flat, such as pavement or a
-    /// roof. Also gives the graphics of all that is flat, without the ground.
+    /// roof. Also gives the graphics of all that is flat and has no boxes, without
+    /// the ground.
     pub(crate) fn boxless_shapes(&mut self) -> Result<(Vec<Boxless>, BTreeSet<u16>)> {
         let (mut found, mut flat) = (vec![], BTreeSet::new());
         let mut p = self.get(Field::Shapes(0)) as u32;
@@ -164,9 +172,7 @@ impl Game<'_> {
                 p += 5;
                 let data = Asset::ShapeData
                     + self.data16(Asset::Shapes + ((shape << 1) & 0x3fff) as u32) as u32;
-                if self.data8(data + 7) != 0 {
-                    continue;
-                }
+                let boxed = self.data8(data + 7) != 0;
                 // Rows and columns as in paint_shapes, in tiles of the map.
                 let mirror = shape & 0x8000 != 0;
                 let offset = self.data16(data + if mirror { 3 } else { 1 });
@@ -185,8 +191,12 @@ impl Game<'_> {
                     } else {
                         1
                     };
-                    let part = self.boxless_part(picture, at, turn, depth + shift, z, &mut flat);
-                    found.extend(part)
+                    let mut own = BTreeSet::new();
+                    let part = self.boxless_part(picture, at, turn, depth + shift, z, &mut own);
+                    if !boxed {
+                        flat.append(&mut own)
+                    }
+                    found.extend(part.map(|p| Boxless { boxed, ..p }))
                 }
             }
         }
@@ -207,9 +217,11 @@ impl Game<'_> {
         let upright = self.data8(data + 1) & 0x80 != 0;
         let mut p = data + 2;
         let mut points: Vec<[i32; 3]> = vec![];
-        for i in 0..=size & 15 {
+        let [columns, rows] = [size & 15, size >> 4];
+        let mut corners = 0;
+        for i in 0..=columns {
             let mut own = depth;
-            for j in 0..=size >> 4 {
+            for j in 0..=rows {
                 if !upright || j == 0 {
                     own = depth + self.data8(p) as i32;
                     p += 1
@@ -217,6 +229,7 @@ impl Game<'_> {
                 let tile = self.data16(p);
                 p += 2;
                 if tile == 0 {
+                    corners += i32::from((i == 0 || i == columns) && (j == 0 || j == rows));
                     continue;
                 }
                 if !upright {
@@ -243,7 +256,10 @@ impl Game<'_> {
             Some([values().min()?, values().max()?])
         };
         let [mut x, mut y, z] = [bound(0)?, bound(1)?, bound(2)?];
-        if upright {
+        let sums = || points.iter().map(|p| p[0] + p[1]);
+        // The columns of a wall are 8 apart.
+        let card = upright && columns > 0 && sums().max()? - sums().min()? <= 4 * columns;
+        if upright && !card {
             // A wall runs along one axis. Add the outer halves of its end columns.
             if x[1] - x[0] > y[1] - y[0] {
                 x = [x[0] - 4, x[1] + 4]
@@ -255,6 +271,9 @@ impl Game<'_> {
         let last = |[low, high]: [i32; 2]| (high - 1).max(low);
         Some(Boxless {
             upright,
+            card,
+            tile: card && corners == 4 && rows > 0 && 2 * columns >= 3 * rows,
+            boxed: false,
             bounds: [x[0], y[0], z[0], last(x), last(y), z[1]].map(|v| v as u16),
         })
     }

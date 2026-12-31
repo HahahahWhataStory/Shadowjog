@@ -221,6 +221,7 @@ fn lua_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result {
 /// Only top-level scripts can register music and effects. Resolve each filename
 /// relative to the script that registered it.
 fn run_plain(
+    sheet: impl Fn(u16) -> Result<super::effects::Picture>,
     lua: &Lua,
     path: &Path,
     chunk: mlua::Chunk,
@@ -242,12 +243,12 @@ fn run_plain(
             ("register_scene_effect", false),
             ("register_map_effect", true),
         ] {
-            let registry = &effects;
+            let (registry, sheet) = (&effects, &sheet);
             let effect = scope.create_function(move |_, (id, options): (u16, Table)| {
                 registry
                     .try_borrow_mut()
                     .map_err(mlua::Error::external)?
-                    .register(path, id, by_map, options)
+                    .register(path, id, by_map, options, sheet)
             })?;
             globals.raw_set(name, effect)?;
         }
@@ -313,7 +314,15 @@ impl Scripts {
         let mut scene_music = HashMap::new();
         let mut effects = super::effects::Effects::default();
         for path in plain {
-            run_plain(&lua, &path, chunk(&path)?, &mut scene_music, &mut effects)?;
+            let sheet = |kind| crate::assets::sprites::sheet(rom, kind);
+            run_plain(
+                sheet,
+                &lua,
+                &path,
+                chunk(&path)?,
+                &mut scene_music,
+                &mut effects,
+            )?;
         }
         let mut scripts = HashMap::new();
         for (id, name, path) in found {
@@ -702,7 +711,15 @@ mod tests {
             assert(not pcall(register_scene_music, 3, "missing.spc"))
         "#,
         );
-        run_plain(&lua, script, chunk, &mut tracks, &mut Default::default()).unwrap();
+        run_plain(
+            |_| Err(String::new()),
+            &lua,
+            script,
+            chunk,
+            &mut tracks,
+            &mut Default::default(),
+        )
+        .unwrap();
         assert_eq!(tracks[&3], Path::new("tests/fixtures/jazz.spc"));
         assert!(
             lua.globals()

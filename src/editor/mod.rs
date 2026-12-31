@@ -815,6 +815,7 @@ impl Game<'_> {
         let result = if studio { studio::run(self) } else { Ok(None) };
         // The mesh overlay shows the edits when it is made anew.
         self.devices.change_map(|m| m.effect = None);
+        self.load_surfaces();
         result
     }
     fn refresh_tiles(&mut self, map: Vec<u16>, camera: [i32; 2]) -> Result {

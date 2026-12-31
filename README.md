@@ -145,19 +145,17 @@ Each running script is a coroutine. Use `wait(EXAMINE | TALK)` to offer actions,
 
 For a portrait conversation, see [the registration and reply script](tests/mods/conversation/contact_5000.lua) and [the Matchbox that calls it](tests/mods/conversation/matchbox_126.lua). Try them with `--mods=tests/mods/conversation` in place of the workshop mod option. The reply receives `self` and a topic. Topic `0xFF` is the greeting, `0xFE` is Talk, and Ask about passes a keyword ID. See [the scripting reference](src/extract/api/README.md) for more examples.
 
-### Daylight, weather and lights
+### Mod Showcase
 
-Try [Nightfall](tests/mods/nightfall/nightfall.lua) with `cargo run --release -- --mods=tests/mods/nightfall`. Leave the title screen idle for the rainy intersection. The mod covers 36 outdoor maps across their different entrances. It uses a 96-second day and a separate 41-second storm cycle. Ground darkens and collects reflections over nine seconds, then dries for 16 seconds after the rain stops. Individual impacts create expanding rings in a procedural normal map. The shader uses those normals to bend soft reflections of scenery, actors and streetlights.
+![Jake stands under a flickering streetlight as a car passes in the rain, its headlights reflected on the wet road. Nightfall in widescreen with the CRT shader.](docs/nightfall.gif)
 
-Set `reflection_multiplier` near the top of `nightfall.lua` to adjust the intensity. The default is `0.5`. Try `0.25` for fainter reflections or `1.0` for twice the strength. At `0`, wetness, ripples and direct light remain. The renderer includes 112 rows above the screen so reflections persist as their sources scroll out of sight. The health bar, cursor and menus are excluded.
+Try the mod showcase [Nightfall](tests/mods/nightfall/nightfall.lua). It uses a 96-second day and a separate 41-second storm cycle. Ground darkens and collects reflections over nine seconds, then dries for 16 seconds after the rain stops. Individual impacts create expanding rings in a procedural normal map. The shader uses those normals to bend soft reflections of scenery, actors and streetlights. It is tested up to The Cage.
 
-Edit `outdoor` to change the map list, `lamps` to position lights, and `weather` to adjust the storm. The cycles follow game time, so entering a building and coming back out keeps the weather in sync.
+Lights use the [surface meshes](#surface-meshes) of their map: they light the ground and the walls that face them, and posts and benches cast shadows. People and the car do too, in the shape of their sprites. On the street outside the morgue, one of the game's own cars circles the square with the fountain, and its headlights work the same way.
 
-[Scene effects](src/extract/api/README.md#scene-effects) combine Lua, a [WGSL shader](tests/mods/nightfall/street.wgsl) and an optional PNG. They require GPU rendering and work with the F3 display shaders and widescreen. To capture the intersection, run
+[Scene effects](src/extract/api/README.md#scene-effects) combine Lua, a [WGSL shader](tests/mods/nightfall/street.wgsl). They require GPU rendering and work with the F3 display shaders and widescreen.
 
-```sh
-cargo run -- --headless --mods=tests/mods/nightfall --shader=sharp --frames=4600 --capture=4568
-```
+The mod showcase is inspired by footage from [Shadowrun: After Dark](https://www.reddit.com/r/Shadowrun/comments/1yxu9or/shadow_run_after_dark_update/)
 
 ### Play custom music
 
@@ -231,19 +229,20 @@ Press **G** to return to the map. Draw a zone on layer **5** and set **Node** to
 
 ### Surface meshes
 
-Meshes describe the floors and walls behind a map's picture, as a basis for lighting. They do not change the game yet. Press **7** in the world editor to see them over the map, and **M** to compare with the plain picture. For the same overlay in play, turn on **F2 → Cheats → Show surface meshes**. It takes the place of a mod's scene effect and needs GPU rendering.
+Meshes describe the floors and walls behind a map's picture, which [mods can use for light and shadow](src/extract/api/README.md#light-and-shadow-from-meshes). Press **7** in the world editor to see them over the map, and **M** to compare with the plain picture. For the same overlay in play, turn on **F2 → Cheats → Show surface meshes**. It takes the place of a mod's scene effect and needs GPU rendering.
 
 | Color | Surface |
 |---|---|
 | Green | Floors, roofs and other tops |
 | Blue / orange | Walls that face the lower right / lower left |
 | Yellow | Upright cards that face the viewer |
+| Turquoise | Sloping stair rails |
 | Cyan, only in play | The card of a character or object, with a line where it stands |
 | Pink checkers | A picture without a mesh |
 
-Lines are 32 units apart on the ground and 16 upward. Maps start with meshes derived from the original scenery. Saving writes all of them to a `.mesh` file in the patch folder, which then replaces the derived ones on every entrance of that map.
+Lines are 32 units apart on the ground and 16 upward. Maps start with meshes derived from the original scenery. These cover practically every picture on all 165 maps. Walls go on into the margins, and art outside a shape's boxes gets a mesh of its own, with cards for treetops and columns. Nine maps that needed corrections have a `.mesh` file in `patches`. Saving writes all of them to a `.mesh` file in the patch folder, which then replaces the derived ones on every entrance of that map.
 
-Right-drag to add a box on the main floor, click a surface to select its mesh, and set the bounds in the panel. Bounds may be negative in the margins of the map. **Kind** is `0` for a box, `1` for a floor at **Max Z** or `2` for a card. Boxes and cards take upright art and floors take flat art, so pavement stays visible through a fence. Set **All art** to `1` if a mesh should take both.
+Right-drag to add a box on the main floor, click a surface to select its mesh, and set the bounds in the panel. Bounds may be negative in the margins of the map. **Kind** is `0` for a box, `1` for a floor at **Max Z**, `2` for a card or `3` for a stair rail. A rail rises along its longer horizontal axis toward the larger coordinate, with a short flat landing at **Max Z**. Boxes, rails and cards take upright art and floors take flat art, so pavement stays visible through a fence. Set **All art** to `1` if a mesh should take both.
 
 ## Where things are
 

@@ -121,7 +121,14 @@ impl Scene {
             boxes.clear();
             boxless.clear()
         }
-        let mesh = meshes::Document::open(&game.patches, tiles.id, meshes::derive(boxes, boxless))?;
+        let mut mesh = meshes::Document::open(
+            &game.patches,
+            tiles.id,
+            meshes::derive(boxes, boxless.clone()),
+        )?;
+        if mesh.derived && !room.blank {
+            mesh.saved = meshes::complete(mesh.saved, &boxless, &tiles.saved, &graphics)
+        }
         video::set(
             &mut g.devices,
             crate::devices::settings::Setting::Brightness,
@@ -173,6 +180,12 @@ impl Scene {
     }
 }
 
+/// The meshes of a scene for the shader of a mod.
+pub(crate) fn packed_meshes(g: &Game, id: u16) -> Result<Vec<u32>> {
+    let s = Scene::open(g, id)?;
+    let baked = meshes::bake(&s.tiles.saved, &s.graphics, &s.meshes);
+    Ok(meshes::pack(&baked, &s.meshes))
+}
 /// The meshes of a scene as an effect for the picture of its map.
 pub(crate) fn mesh_overlay(g: &Game, id: u16) -> Result<Art> {
     let s = Scene::open(g, id)?;
@@ -182,6 +195,7 @@ pub(crate) fn mesh_overlay(g: &Game, id: u16) -> Result<Art> {
         source: include_str!("../render/meshes.wgsl").into(),
         size: (meshes::WIDTH as u32, meshes::HEIGHT as u32),
         rgba: meshes::paint(&baked),
+        meshes: false,
     })
 }
 
@@ -713,7 +727,7 @@ impl Studio {
             _ => false,
         };
         if fault {
-            return Err("Kind is 0 box, 1 floor or 2 card. All art is 0 or 1.".into());
+            return Err("Kind is 0 box, 1 floor, 2 card or 3 rail. All art is 0 or 1.".into());
         }
         self.checkpoint();
         let (index, field) = (self.index, self.field);
@@ -1580,5 +1594,42 @@ mod tests {
             fs::create_dir_all("target/frames").unwrap();
             fs::write(format!("target/frames/mesh-{id:03X}.ppm"), data).unwrap();
         }
+    }
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn meshes_cover_all_maps() {
+        // Games cannot move between threads, so each makes its own.
+        const THREADS: usize = 4;
+        let check = |shard: usize| {
+            let mut game = crate::test_game(99999);
+            game.levels = Some("assets/levels".into());
+            let maps = catalog(&game).into_iter().enumerate();
+            let mut count = 0;
+            for (_, (map, ids)) in maps.filter(|(i, _)| i % THREADS == shard) {
+                let s = Scene::open(&game, ids[0]).unwrap();
+                // The morgue and ship have saved meshes. The other
+                // flights come from the scenery, including mirrored ones.
+                let pairs = match map {
+                    0x09 | 0x44 | 0x47 | 0x6f | 0x70 | 0x7d | 0xa2 => 1,
+                    0x26 => 2,
+                    0x43 => 3,
+                    _ => 0,
+                };
+                let rails = s.meshes.iter().filter(|e| e.value == meshes::RAIL).count();
+                assert!(rails >= pairs * 2, "map {map:02X}: {rails} rails");
+                assert!(s.meshes.len() <= meshes::MOST, "map {map:02X}");
+                let baked = meshes::bake(&s.tiles.saved, &s.graphics, &s.meshes);
+                let open = baked.iter().filter(|p| p.face == meshes::Face::Unknown);
+                let open = open.count();
+                assert!(open < 100, "map {map:02X} has {open} pixels without a mesh");
+                count += 1
+            }
+            count
+        };
+        let count: usize = std::thread::scope(|s| {
+            let all: Vec<_> = (0..THREADS).map(|i| s.spawn(move || check(i))).collect();
+            all.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert!(count >= 165, "{count} maps");
     }
 }

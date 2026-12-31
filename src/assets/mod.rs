@@ -5,6 +5,7 @@ pub(crate) mod levels;
 pub(crate) mod meshes;
 mod names;
 pub(crate) mod patches;
+pub(crate) mod sprites;
 pub(crate) mod text;
 pub(crate) mod unpack;
 pub(crate) mod world;
@@ -168,6 +169,11 @@ impl<'a> Assets<'a> {
     }
     pub(crate) fn at(self, place: impl Into<Place>) -> &'a [u8] {
         let place = place.into();
+        self.find(place)
+            .unwrap_or_else(|| panic!("missing resource {place:?}"))
+    }
+    /// The same for a place that may not exist.
+    pub(crate) fn find(self, place: impl Into<Place>) -> Option<&'a [u8]> {
         let key = self.link(place) as usize | 0x808000;
         self.0
             .groups
@@ -175,7 +181,6 @@ impl<'a> Assets<'a> {
             .next_back()
             .and_then(|(base, bytes)| bytes.get(key - base..))
             .filter(|slice| !slice.is_empty())
-            .unwrap_or_else(|| panic!("missing resource {place:?}"))
     }
     pub(crate) fn u16(self, a: impl Into<Place>) -> u16 {
         word(self.at(a), 0)

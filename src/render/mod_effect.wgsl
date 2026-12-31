@@ -2,7 +2,7 @@ struct ModData {
     camera: vec2f,
     margin: f32,
     scene_id: f32,
-    params: array<vec4f, 32>,
+    params: array<vec4f, PARAM_ROWS>,
 }
 @group(1) @binding(0) var<uniform> game: ModData;
 @group(1) @binding(1) var art: texture_2d<f32>;
@@ -45,6 +45,111 @@ fn map_pixel_source(world: vec2f, layer: u32) -> u32 {
 
 fn map_pixel_tile(world: vec2f, layer: u32) -> u32 {
     return map_pixel_source(world, layer) & 0x3fffu;
+}
+
+// What the picture shows at a map pixel, from the meshes of the map. In the
+// world, x goes to the upper left, y to the upper right and z up. The viewer
+// looks along (1, 1, -1). Needs `meshes = true` in the registration.
+struct Surface {
+    // 0 empty, 1 unknown, 2 top, 3 toward smaller x, 4 toward smaller y, 5 card, 6 stair rail.
+    face: u32,
+    normal: vec3f,
+    position: vec3f,
+}
+// The point at a height that a map pixel shows, and the way back.
+fn world_point(world: vec2f, z: f32) -> vec3f {
+    let across = world.x - 384.0;
+    let sum = 2.0 * (768.0 - world.y - z);
+    return vec3f(sum - across, sum + across, 2.0 * z) / 2.0;
+}
+fn world_pixel(at: vec3f) -> vec2f {
+    return vec2f(384.0 + at.y - at.x, 768.0 - (at.x + at.y) / 2.0 - at.z);
+}
+// The sign bit selects the axis along which the rail rises.
+fn rail_gradient(at: u32) -> vec2f {
+    let word = mod_tiles[at + 7u];
+    let slope = bitcast<f32>(word & 0x7fffffffu);
+    return select(vec2f(slope, 0), vec2f(0, slope), (word >> 31u) != 0u);
+}
+fn map_surface(world: vec2f) -> Surface {
+    let q = vec2i(floor(world)) + vec2i(8 * MAP_BORDER, 0);
+    if any(q < vec2i(0)) || any(q >= 8 * MAP_SIZE) { return Surface(); }
+    let word = mod_tiles[SURFACES + 4u + 8u * MESHES + u32(q.y * 8 * MAP_SIZE.x + q.x)];
+    let face = (word >> 16u) & 7u;
+    var normals = array(vec3f(0, 0, 1), vec3f(-1, 0, 0), vec3f(0, -1, 0), vec3f(-0.7071, -0.7071, 0));
+    let z = f32(extractBits(bitcast<i32>(word), 0u, 16u)) / 16.0;
+    var normal = normals[clamp(face, 2u, 5u) - 2u];
+    if face == 6u {
+        let at = SURFACES + 4u + 8u * (word >> 19u);
+        normal = normalize(vec3f(-rail_gradient(at), 1.0));
+    }
+    return Surface(face, normal, world_point(floor(world) + 0.5, z));
+}
+// Whether a box, rail or card is between two points. The last three units before
+// `to` do not count, so a surface does not shade itself.
+fn mesh_blocks(origin: vec3f, to: vec3f) -> bool {
+    let ray = to - origin;
+    let end = 1.0 - 3.0 / max(length(ray), 3.0);
+    let slope = 1.0 / select(ray, vec3f(1e-5), abs(ray) < vec3f(1e-5));
+    for (var i = 0u; i < mod_tiles[SURFACES]; i++) {
+        let at = SURFACES + 4u + 8u * i;
+        let low = bitcast<vec3f>(vec3u(mod_tiles[at], mod_tiles[at + 1u], mod_tiles[at + 2u]));
+        let high = bitcast<vec3f>(vec3u(mod_tiles[at + 3u], mod_tiles[at + 4u], mod_tiles[at + 5u]));
+        let kind = mod_tiles[at + 6u];
+        if kind == 1u { continue; }
+        let a = (low - origin) * slope;
+        let b = (high - origin) * slope;
+        let near = min(a, b);
+        let far = max(a, b);
+        let enter = max(max(near.x, near.y), max(near.z, 0.0));
+        let leave = min(min(far.x, far.y), min(far.z, end));
+        if enter >= leave { continue; }
+        if kind == 0u { return true; }
+        if kind == 3u {
+            // The distance above the rail varies linearly over the part of
+            // the ray inside its bounds. Its minimum is at one of the ends.
+            let normal = vec3f(-rail_gradient(at), 1.0);
+            let start = dot(origin - low, normal) - 8.0;
+            let change = dot(ray, normal);
+            if start + min(change * enter, change * leave) < 0.0 { return true; }
+            continue;
+        }
+        let sum = (low.x + low.y + high.x + high.y) / 2.0;
+        let t = (sum - origin.x - origin.y) / select(ray.x + ray.y, 1e-5, abs(ray.x + ray.y) < 1e-5);
+        if t > enter && t < leave { return true; }
+    }
+    return false;
+}
+
+// Whether an actor is drawn at an offset in pixels from where it stands. The
+// mask is its number from Lua. Zero is nobody.
+fn actor_mask(mask: u32, offset: vec2i) -> bool {
+    let q = offset + MASK_FOOT;
+    if mask == 0u || any(q < vec2i(0)) || any(q >= vec2i(MASK)) { return false; }
+    let bit = u32(q.y * MASK + q.x);
+    let word = mod_tiles[actor_words(mask) + 1u + (bit >> 5u)];
+    return ((word >> (bit & 31u)) & 1u) != 0u;
+}
+fn actor_words(mask: u32) -> u32 { return MASKS + (mask - 1u) * u32(1 + MASK * MASK / 32); }
+// The lowest row in which it is drawn, to mirror it there.
+fn actor_lowest(mask: u32) -> i32 {
+    if mask == 0u { return 0; }
+    return bitcast<i32>(mod_tiles[actor_words(mask)]);
+}
+// Whether the picture of an actor is between two points. It stands upright
+// like a stencil, turned to the light at `origin`, and only its drawn pixels
+// block. Leave out the actor that `to` is on.
+fn actor_blocks(origin: vec3f, to: vec3f, stands: vec3f, mask: u32) -> bool {
+    let away = stands.xy - origin.xy;
+    let far = length(away);
+    let ray = to - origin;
+    let toward = dot(ray.xy, away) / max(far, 0.001);
+    // It has to cross the picture before it arrives.
+    if far < 0.5 || toward <= far { return false; }
+    let at = origin + ray * far / toward - stands;
+    // A step to the right for the viewer is 1.41 pixels.
+    let across = 1.4142 * dot(at.xy, vec2f(-away.y, away.x)) / far;
+    return actor_mask(mask, vec2i(floor(vec2f(across, -at.z))));
 }
 
 // Coordinates are relative to the screen. Negative rows are valid up to

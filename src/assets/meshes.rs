@@ -19,7 +19,9 @@ use std::{
 pub const BOX: u16 = 0;
 pub const FLOOR: u16 = 1;
 pub const CARD: u16 = 2;
-pub const KINDS: [&str; 3] = ["box", "floor", "card"];
+/// A solid stair side with a sloping upper edge along its longer axis.
+pub const RAIL: u16 = 3;
+pub const KINDS: [&str; 4] = ["box", "floor", "card", "rail"];
 /// Size of the picture of a whole map, with its margins.
 pub const WIDTH: usize = 8 * PADDED;
 pub const HEIGHT: usize = 8 * ROWS;
@@ -81,7 +83,7 @@ pub fn validate(entries: &[Entry]) -> Result {
     for (i, e) in entries.iter().enumerate() {
         let b = e.bounds.map(|v| v as i16);
         if e.value as usize >= KINDS.len() || e.extra > 1 {
-            return Err(format!("Mesh {}: kind is 0 to 2, all art 0 or 1", i + 1));
+            return Err(format!("Mesh {}: kind is 0 to 3, all art 0 or 1", i + 1));
         }
         if (0..3).any(|i| b[i] > b[i + 3]) {
             return Err(format!("Mesh {}: reversed bounds", i + 1));
@@ -134,6 +136,10 @@ fn merge(mut entries: Vec<Entry>) -> Vec<Entry> {
     let mut i = 0;
     while i < entries.len() {
         let e = entries[i].bounds.map(|v| v as i16 as i32);
+        if entries[i].value == RAIL {
+            i += 1;
+            continue;
+        }
         let next = (i + 1..entries.len()).find_map(|j| {
             if (entries[j].value, entries[j].extra) != (entries[i].value, entries[i].extra) {
                 return None;
@@ -156,6 +162,41 @@ fn merge(mut entries: Vec<Entry>) -> Vec<Entry> {
         i = 0
     }
     entries
+}
+
+// Stair sides are narrow solids alongside a flight of treads. Require a
+// common base and a rise toward the high end to exclude walls and door posts.
+fn stair_rail(bounds: [u16; 6], boxes: &[[u16; 6]]) -> bool {
+    let b = bounds.map(|v| v as i16 as i32);
+    let i = usize::from(b[4] - b[1] > b[3] - b[0]);
+    let j = 1 - i;
+    if b[j + 3] - b[j] >= 8 || b[i + 3] - b[i] < 15 {
+        return false;
+    }
+    let mut steps = BTreeMap::new();
+    for t in boxes {
+        let t = t.map(|v| v as i16 as i32);
+        if t[2] == b[2]
+            && t[5] < b[5]
+            && (b[i]..=b[i + 3]).contains(&t[i])
+            && t[i + 3] <= b[i + 3] + 4
+            && t[j + 3] - t[j] >= 10
+            && ((t[j] - b[j + 3]).abs() <= 4 || (t[j + 3] - b[j]).abs() <= 4)
+        {
+            // A post can share the first tread's position.
+            let z = steps.entry(t[i]).or_insert(t[5]);
+            *z = (*z).min(t[5]);
+        }
+    }
+    let mut last = b[2];
+    let mut count = 0;
+    for (_, z) in steps {
+        if z > last {
+            last = z;
+            count += 1;
+        }
+    }
+    count >= 6 && (4..=16).contains(&(b[5] - last))
 }
 
 /// The boxes of the scenery and the walls, roofs and pavement without boxes, on
@@ -187,14 +228,224 @@ pub fn derive(boxes: Vec<[u16; 6]>, boxless: Vec<Boxless>) -> Vec<Entry> {
     };
     let others: Vec<_> = boxless
         .into_iter()
+        .filter(|s| !s.boxed)
         .filter(|s| match s.upright {
             true => !boxes.iter().any(|b| inside(s, b)),
             false => s.bounds[2] as i16 > level as i16,
         })
-        .map(|s| entry(if s.upright { BOX } else { FLOOR }, s.bounds))
+        .map(|s| s.entry(0, level as i16 as i32))
         .collect();
-    let boxes = boxes.into_iter().map(|b| entry(BOX, b));
+    let boxes = boxes
+        .iter()
+        .map(|&b| entry(if stair_rail(b, &boxes) { RAIL } else { BOX }, b));
     merge([floor].into_iter().chain(boxes).chain(others).collect())
+}
+
+impl Boxless {
+    /// The mesh of a picture, in a place with the main floor at `level`.
+    fn entry(&self, extra: u16, level: i32) -> Entry {
+        if self.tile {
+            // One depth for all of it, but it lies on the floor. The middle
+            // is at the same place on the screen.
+            let b = self.bounds.map(|v| v as i16 as i32);
+            let nearer = (b[2] + b[5]) / 2 - level;
+            let side = (b[3] - b[0] + b[4] - b[1]) / 2 + 5;
+            let [x, y] = [0, 1].map(|i| (b[i] + b[i + 3] - side) / 2 + nearer);
+            return Entry {
+                value: FLOOR,
+                extra: 1,
+                bounds: [x, y, level, x + side, y + side, level].map(|v| v as i16 as u16),
+            };
+        }
+        let value = match (self.upright, self.card) {
+            (_, true) => CARD,
+            (true, _) => BOX,
+            _ => FLOOR,
+        };
+        Entry {
+            bounds: self.bounds,
+            value,
+            extra,
+        }
+    }
+}
+
+/// Walls and roofs that reach the side of the original map go on into the
+/// margins, where the patches and the padding continue their picture.
+fn extend(entries: &mut [Entry]) {
+    /// Half the width of the original map, and how near its side an end must be.
+    const SIDE: i32 = 384;
+    const NEAR: i32 = 12;
+    /// More than the margin.
+    const MORE: i32 = 8 * BORDER as i32 + 24;
+    for e in entries {
+        let mut b = e.bounds.map(|v| v as i16 as i32);
+        let (along_x, along_y) = (b[3] - b[0], b[4] - b[1]);
+        if matches!(e.value, CARD | RAIL) || along_x.max(along_y) < 24 {
+            continue;
+        }
+        let near = |d: i32| (SIDE - NEAR..SIDE + MORE).contains(&d);
+        // To the left is larger x or smaller y, and to the right the opposite.
+        if near(b[3] - b[1]) {
+            if along_x >= along_y {
+                b[3] += MORE
+            } else {
+                b[1] -= MORE
+            }
+        }
+        if near(b[4] - b[0]) {
+            if along_x >= along_y {
+                b[0] -= MORE
+            } else {
+                b[4] += MORE
+            }
+        }
+        e.bounds = b.map(|v| v as i16 as u16)
+    }
+}
+
+/// Fill what the boxes leave open: first the margins, then pictures that are
+/// larger than the boxes of their shapes, such as treetops and arches. What is
+/// left was drawn later, by a patch, and mostly continues a wall.
+pub fn complete(
+    mut entries: Vec<Entry>,
+    parts: &[Boxless],
+    cells: &[u16],
+    graphics: &Graphics,
+) -> Vec<Entry> {
+    /// Pixels that make it worth a mesh.
+    const WORTH: usize = 12;
+    extend(&mut entries);
+    let art = art(cells, graphics);
+    let unknown = |entries: &[Entry]| -> (Vec<Pixel>, BTreeSet<usize>) {
+        let baked = bake(cells, graphics, entries);
+        let open = (0..baked.len()).filter(|&i| baked[i].face == Face::Unknown);
+        let open = open.collect();
+        (baked, open)
+    };
+    let mut open = unknown(&entries).1;
+    // The main floor comes first.
+    let level = entries.first().map_or(64, |e| e.bounds[2] as i16 as i32);
+    let mut spare: Vec<Entry> = (parts.iter())
+        .map(|p| p.entry(!p.upright as u16, level))
+        .collect();
+    extend(&mut spare);
+    let mut spare: Vec<_> = (spare.into_iter())
+        .map(|e| {
+            let pixels: Vec<_> = (open.iter().copied())
+                .filter(|&i| takes(&e, art[i]) && hit(&e, i % WIDTH, i / WIDTH, 0.).is_some())
+                .collect();
+            (e, pixels)
+        })
+        .collect();
+    // The largest first, so few are needed.
+    loop {
+        spare.retain(|(_, pixels)| pixels.len() >= WORTH);
+        let Some(i) = (0..spare.len()).max_by_key(|&i| spare[i].1.len()) else {
+            break;
+        };
+        let (entry, pixels) = spare.swap_remove(i);
+        entries.push(entry);
+        for i in pixels {
+            open.remove(&i);
+        }
+        for (_, pixels) in &mut spare {
+            pixels.retain(|i| open.contains(i))
+        }
+    }
+    entries = merge(entries);
+    for _ in 0..12 {
+        let (baked, open) = unknown(&entries);
+        let best = (entries.iter())
+            .flat_map(|e| (0..6).map(move |side| (e, side)))
+            .filter_map(|(e, side)| grow(e, side, &art, &baked, &open))
+            .max_by_key(|&(gain, _)| gain);
+        let Some((_, piece)) = best else { break };
+        entries.push(piece);
+        entries = merge(entries)
+    }
+    entries
+}
+/// A piece that continues an entry at one of its sides, as far as pixels without
+/// a mesh go on from there, and how many it adds. Sides are in the order of bounds.
+fn grow(
+    e: &Entry,
+    side: usize,
+    art: &[Option<bool>],
+    baked: &[Pixel],
+    open: &BTreeSet<usize>,
+) -> Option<(usize, Entry)> {
+    const FAR: i32 = 640;
+    const WORTH: usize = 80;
+    let b = e.bounds.map(|v| v as i16 as i32);
+    let axis = side % 3;
+    let length = [b[3] - b[0], b[4] - b[1]];
+    // Walls go on along their length, or up and down.
+    let along = axis == 2 && e.value == BOX || axis < 2 && length[axis] >= length[1 - axis];
+    if matches!(e.value, CARD | RAIL) || open.len() < WORTH || !along {
+        return None;
+    }
+    let piece = |low: i32, high: i32| {
+        let mut bounds = b;
+        (bounds[axis], bounds[axis + 3]) = (low, high);
+        Entry {
+            bounds: bounds.map(|v| v as i16 as u16),
+            ..e.clone()
+        }
+    };
+    let full = match side {
+        0..3 => piece(b[side] - if axis == 2 { 96 } else { FAR }, b[side] - 1),
+        _ => piece(b[side] + 1, b[side] + if axis == 2 { 96 } else { FAR }),
+    };
+    let point = |e: &Entry, i: usize| {
+        hit(e, i % WIDTH, i / WIDTH, 0.).filter(|h| axis != 2 || h.1 != Face::Top)
+    };
+    let mut ends: Vec<i32> = (open.iter())
+        .filter(|&&i| takes(e, art[i]))
+        .filter_map(|&i| Some(point(&full, i)?.2[axis] as i32))
+        .collect();
+    if ends.len() < WORTH {
+        return None;
+    }
+    // Outward from the old end, without a gap. The end of a wall hides as much
+    // of what follows as it is thick.
+    let gap = 12
+        + if axis < 2 {
+            length[1 - axis].min(32)
+        } else {
+            0
+        };
+    let sign = if side < 3 { -1 } else { 1 };
+    ends.sort_by_key(|v| v * sign);
+    let mut end = b[side];
+    for v in ends {
+        if (v - end) * sign > gap {
+            break;
+        }
+        end = v
+    }
+    let piece = match side {
+        0..3 => piece(end, b[side] - 1),
+        _ => piece(b[side] + 1, end),
+    };
+    if (end - b[side]) * sign <= 0 {
+        return None;
+    }
+    let (mut gain, mut loss) = (0, 0);
+    for i in 0..baked.len() {
+        if !takes(e, art[i]) {
+            continue;
+        }
+        if let Some((depth, ..)) = hit(&piece, i % WIDTH, i / WIDTH, 0.) {
+            if baked[i].face == Face::Unknown {
+                gain += 1
+            } else if depth < baked[i].at[0] + baked[i].at[1] - 1. {
+                loss += 1
+            }
+        }
+    }
+    // It should not come out in front of what already fits.
+    (gain >= WORTH + 2 * loss).then(|| (gain - 2 * loss, piece))
 }
 
 /// What is needed to tell which graphic drew a pixel of the map.
@@ -219,6 +470,7 @@ pub enum Face {
     Left,
     /// Toward the viewer.
     Card,
+    Rail,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Pixel {
@@ -226,6 +478,14 @@ pub struct Pixel {
     pub entry: usize,
     /// Position in the world.
     pub at: [f32; 3],
+}
+
+// Leave an eight-unit post at the foot and a short level landing at the
+// top. The same gradient clips the light ray in mod_effect.wgsl.
+fn rail_gradient(b: [f32; 6]) -> (usize, f32) {
+    let axis = usize::from(b[4] - b[1] > b[3] - b[0]);
+    let run = (b[axis + 3] + 1. - b[axis] - 6.).max(1.);
+    (axis, (b[5] - b[2] - 8.).max(0.) / run)
 }
 
 /// The nearest point of an entry behind the center of a pixel, and a distance.
@@ -247,6 +507,30 @@ fn hit(e: &Entry, x: usize, y: usize, slack: f32) -> Option<(f32, Face, [f32; 3]
             [(sum - d) / 2., (sum + d) / 2., z],
         ));
     }
+    // The camera ray moves (+1, +1, -1). Intersect it with the
+    // sloping plane before accepting either vertical side of the box.
+    if e.value == RAIL {
+        let (axis, slope) = rail_gradient(b);
+        let edge = b[2] + 8. + slack + slope * (axis as f32 * d - b[axis]);
+        let ramp = (up - d / 2. - edge) / (1. + slope);
+        let top = up - d / 2. - high[2];
+        let px = ramp.max(top).max(low[0]).max(low[1] - d);
+        let at = [px, px + d, up - px - d / 2.];
+        let face = if px == ramp {
+            Face::Rail
+        } else if px == top {
+            Face::Top
+        } else if px == low[0] {
+            Face::Right
+        } else {
+            Face::Left
+        };
+        return (at[0] <= high[0] && at[1] <= high[1] && at[2] >= low[2]).then_some((
+            px + at[1],
+            face,
+            at,
+        ));
+    }
     let on = |face, px: f32| {
         let at = [px, px + d, up - px - d / 2.];
         (0..3)
@@ -265,18 +549,9 @@ fn hit(e: &Entry, x: usize, y: usize, slack: f32) -> Option<(f32, Face, [f32; 3]
         .or_else(|| on(Face::Left, low[1] - d))
 }
 
-/// Find the mesh of every pixel of the map, column by row as on the screen.
-pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel> {
-    let mut out = vec![
-        Pixel {
-            face: Face::Empty,
-            entry: 0,
-            at: [0.; 3]
-        };
-        WIDTH * HEIGHT
-    ];
-    let mut flat = vec![false; WIDTH * HEIGHT];
-    for (i, pixel) in out.iter_mut().enumerate() {
+/// Whether each pixel of the map has flat art. None if it has no picture.
+fn art(cells: &[u16], graphics: &Graphics) -> Vec<Option<bool>> {
+    let look = |i: usize| {
         let (x, y) = (i % WIDTH, i / WIDTH);
         let cell = x / 8 * ROWS + y / 8;
         let mut pair = [cells[cell], cells[cell + LAYER]];
@@ -288,12 +563,27 @@ pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel>
             let v = if word & 0x8000 != 0 { 7 - y % 8 } else { y % 8 };
             let source = graphics.sources.get((word & 1023) as usize)?;
             Some(source.pixels[8 * v + u] & 0x3fff).filter(|&s| s != 0)
-        });
-        if let Some(source) = source {
-            pixel.face = Face::Unknown;
-            flat[i] = graphics.flat.contains(&source)
-        }
-    }
+        })?;
+        Some(graphics.flat.contains(&source))
+    };
+    (0..WIDTH * HEIGHT).map(look).collect()
+}
+/// Whether an entry is for this kind of art.
+fn takes(e: &Entry, art: Option<bool>) -> bool {
+    art.is_some_and(|flat| e.extra != 0 || flat == (e.value == FLOOR))
+}
+
+/// Find the mesh of every pixel of the map, column by row as on the screen.
+pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel> {
+    let art = art(cells, graphics);
+    let mut out: Vec<_> = art
+        .iter()
+        .map(|a| Pixel {
+            face: a.map_or(Face::Empty, |_| Face::Unknown),
+            entry: 0,
+            at: [0.; 3],
+        })
+        .collect();
     let mut depths = vec![f32::MAX; WIDTH * HEIGHT];
     // Pixels just outside of every mesh go to the nearest one after that.
     for slack in [0., SLACK] {
@@ -315,7 +605,7 @@ pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel>
             for y in range(rows, HEIGHT) {
                 for x in range(columns, WIDTH) {
                     let i = y * WIDTH + x;
-                    if !open[i] || e.extra == 0 && flat[i] != (e.value == FLOOR) {
+                    if !open[i] || !takes(e, art[i]) {
                         continue;
                     }
                     if let Some((depth, face, at)) = hit(e, x, y, slack)
@@ -335,6 +625,52 @@ pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel>
     out
 }
 
+/// Entries that fit into the packed form, and words for each.
+pub const MOST: usize = 384;
+const WORDS: usize = 8;
+/// Words of a header, the entries and all pixels.
+pub const PACKED: usize = 4 + MOST * WORDS + WIDTH * HEIGHT;
+
+/// mod_effect.wgsl reads height in sixteenths in bits 0..16, face in
+/// 16..19 and, on sloping faces, the rail index in the remaining bits.
+pub fn pack(pixels: &[Pixel], entries: &[Entry]) -> Vec<u32> {
+    if entries.len() > MOST {
+        eprintln!(
+            "Only the first {MOST} of {} meshes cast shadows",
+            entries.len()
+        )
+    }
+    let count = entries.len().min(MOST);
+    let mut out = vec![0; 4 + MOST * WORDS];
+    out[0] = count as u32;
+    for (e, words) in entries[..count]
+        .iter()
+        .zip(out[4..].chunks_exact_mut(WORDS))
+    {
+        let b = e.bounds.map(|v| v as i16 as f32);
+        if e.value == RAIL {
+            let (axis, slope) = rail_gradient(b);
+            words[7] = slope.to_bits() | ((axis as u32) << 31);
+        }
+        // The last unit on the ground counts.
+        let b = [b[0], b[1], b[2], b[3] + 1., b[4] + 1., b[5]];
+        for (word, v) in words.iter_mut().zip(b) {
+            *word = v.to_bits()
+        }
+        words[6] = e.value as u32;
+    }
+    out.extend(pixels.iter().map(|p| {
+        let height = (p.at[2] * 16.).round() as i16 as u16;
+        let owner = if p.face == Face::Rail && p.entry < count {
+            p.entry as u32
+        } else {
+            0
+        };
+        owner << 19 | (p.face as u32) << 16 | height as u32
+    }));
+    out
+}
+
 /// Colors for the overlay as RGBA. Lines are 32 units apart on the ground and 16
 /// upward, and dark where one mesh ends. Checkered pink has no mesh yet.
 pub fn paint(pixels: &[Pixel]) -> Vec<u8> {
@@ -347,6 +683,7 @@ pub fn paint(pixels: &[Pixel]) -> Vec<u8> {
                 let odd = (i % WIDTH / 4 + i / WIDTH / 4) % 2;
                 return [[255, 0, 200, 230], [90, 0, 70, 230]][odd];
             }
+            Face::Rail => ([90, 215, 200], line(z, 8.)),
             Face::Top => ([70, 200, 90], line(x, 32.) || line(y, 32.)),
             Face::Right => ([60, 130, 255], line(y, 32.) || line(z, 16.)),
             Face::Left => ([255, 130, 40], line(x, 32.) || line(z, 16.)),
@@ -450,10 +787,16 @@ mod tests {
         ];
         let roof = Boxless {
             upright: false,
+            card: false,
+            tile: false,
+            boxed: false,
             bounds: [0, 0, 200, 50, 50, 200],
         };
         let pavement = Boxless {
             upright: false,
+            card: false,
+            tile: false,
+            boxed: false,
             bounds: [0, 0, 64, 50, 50, 64],
         };
         assert_eq!(
@@ -464,6 +807,75 @@ mod tests {
                 entry(BOX, 0, [500, 429, 64, 507, 434, 119]),
                 entry(FLOOR, 0, [0, 0, 200, 50, 50, 200]),
             ]
+        );
+    }
+    #[test]
+    fn gaps_are_filled() {
+        let mut sources = vec![TileSources::EMPTY; 1024];
+        sources[1].pixels = [5; 64];
+        let graphics = Graphics {
+            sources,
+            flat: [].into(),
+        };
+        // The picture of a wall along x that goes on to both sides of its box,
+        // higher up at one end, and of something round in front of it.
+        let mut cells = vec![0; 2 * LAYER];
+        let mut paint = |x: i32, y: i32, z: i32| {
+            let i = screen([x, y, z]);
+            cells[i % WIDTH / 8 * ROWS + i / WIDTH / 8] = 1
+        };
+        for x in 120..700 {
+            for z in 72..150 {
+                paint(x, 440, z)
+            }
+        }
+        for d in -20..20 {
+            for z in 80..110 {
+                paint(260 - d, 260 + d, z)
+            }
+        }
+        let floor = entry(FLOOR, 0, [65024, 65024, 64, 1535, 1535, 64]);
+        let wall = entry(BOX, 0, [300, 440, 64, 500, 447, 160]);
+        let tree = Boxless {
+            upright: true,
+            card: true,
+            tile: false,
+            boxed: true,
+            bounds: [236, 236, 72, 284, 284, 120],
+        };
+        let done = complete(
+            vec![floor.clone(), wall],
+            std::slice::from_ref(&tree),
+            &cells,
+            &graphics,
+        );
+        assert_eq!(done.len(), 3, "{done:?}");
+        assert_eq!(done[0], floor);
+        let [x, _, _, far, ..] = done[1].bounds;
+        assert!(x <= 121 && far >= 699, "{done:?}");
+        assert_eq!(done[2].value, CARD);
+        let baked = bake(&cells, &graphics, &done);
+        assert!(baked.iter().filter(|p| p.face == Face::Unknown).count() < 80);
+        assert_eq!(baked[screen([260, 260, 95])].face, Face::Card);
+
+        // A wall that ends at the side of the original map fills the margin.
+        let mut walls = [
+            entry(BOX, 0, [430, 40, 64, 435, 200, 100]),
+            entry(BOX, 0, [430, 300, 64, 435, 400, 100]),
+        ];
+        extend(&mut walls);
+        assert_eq!(walls[0].bounds[1] as i16, 40 - 96);
+        assert_eq!(walls[1].bounds, [430, 300, 64, 435, 400, 100]);
+        // A tile of the floor drawn like a card.
+        let tile = Boxless {
+            tile: true,
+            bounds: [374, 334, 48, 401, 361, 80],
+            ..tree
+        };
+        let mat = tile.entry(0, 64);
+        assert_eq!(
+            (mat.value, mat.bounds),
+            (FLOOR, [371, 331, 64, 403, 363, 64])
         );
     }
     #[test]

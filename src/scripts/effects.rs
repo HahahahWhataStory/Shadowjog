@@ -1,7 +1,11 @@
 //! Lua supplies a small snapshot with the map. A captured picture can be
 //! drawn repeatedly without calling Lua or looking at a different scene.
 use super::lua::sibling;
-use crate::{Game, Result, assets::Place, state::Field};
+use crate::{
+    Game, Result,
+    assets::{Place, sprites},
+    state::Field,
+};
 use mlua::{Function, HookTriggers, Lua, Table};
 use std::{
     collections::HashMap,
@@ -15,23 +19,35 @@ pub struct Art {
     pub source: String,
     pub size: (u32, u32),
     pub rgba: Vec<u8>,
+    /// The shader reads the meshes of the map.
+    pub meshes: bool,
 }
+
+/// Enough for every active actor plus the lights in a crowded scene.
+pub const PARAM_ROWS: usize = 64;
 
 #[derive(Clone)]
 pub struct Snapshot {
     pub art: Rc<Art>,
     pub frame: u64,
-    pub params: [[f32; 4]; 32],
+    pub params: [[f32; 4]; PARAM_ROWS],
+    /// Which pixels of the actors are drawn, `MASK_WORDS` for each.
+    pub masks: Rc<[u32]>,
 }
+
+/// Width, height and RGBA.
+pub type Picture = ((u32, u32), Vec<u8>);
+/// The shader, the texture, the kind of actor and whether it reads meshes.
+type Key = (PathBuf, Option<PathBuf>, Option<u16>, bool);
 
 #[derive(Default)]
 pub struct Effects {
     scenes: HashMap<u16, (Rc<Art>, Option<Function>)>,
     maps: HashMap<u16, (Rc<Art>, Option<Function>)>,
-    files: HashMap<(PathBuf, Option<PathBuf>), Weak<Art>>,
+    files: HashMap<Key, Weak<Art>>,
 }
 
-fn png(path: &Path) -> Result<((u32, u32), Vec<u8>)> {
+fn png(path: &Path) -> Result<Picture> {
     let decode = || -> Result<_> {
         let file = fs::File::open(path).map_err(|e| e.to_string())?;
         let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
@@ -64,12 +80,17 @@ impl Effects {
         self.scenes.contains_key(&scene) || self.maps.contains_key(&map)
     }
 
+    fn find(&self, scene: u16, map: u16) -> Option<&(Rc<Art>, Option<Function>)> {
+        self.scenes.get(&scene).or_else(|| self.maps.get(&map))
+    }
+
     pub fn register(
         &mut self,
         script: &Path,
         id: u16,
         by_map: bool,
         options: Table,
+        sheet: &impl Fn(u16) -> Result<Picture>,
     ) -> mlua::Result<()> {
         let file = |name: String, kind| sibling(script, &name, kind).map_err(mlua::Error::runtime);
         let path = file(options.get("shader")?, "shader")?;
@@ -77,22 +98,30 @@ impl Effects {
             .get::<Option<String>>("texture")?
             .map(|name| file(name, "texture"))
             .transpose()?;
-        let key = (path, texture);
+        let meshes = options.get::<Option<bool>>("meshes")?.unwrap_or(false);
+        let sprites = options.get::<Option<u16>>("sprites")?;
+        if texture.is_some() && sprites.is_some() {
+            return Err(mlua::Error::runtime("choose a texture or sprites"));
+        }
+        let key = (path, texture, sprites, meshes);
         let art = if let Some(art) = self.files.get(&key).and_then(Weak::upgrade) {
             art
         } else {
-            let (path, texture) = &key;
+            let (path, texture, ..) = &key;
             let source = fs::read_to_string(path)
                 .map_err(|e| mlua::Error::runtime(format!("{}: {e}", path.display())))?;
-            let (size, rgba) = match texture {
-                Some(path) => png(path).map_err(mlua::Error::runtime)?,
-                None => ((1, 1), vec![0; 4]),
+            let picture = match (texture, sprites) {
+                (Some(path), _) => png(path),
+                (_, Some(kind)) => sheet(kind),
+                _ => Ok(((1, 1), vec![0; 4])),
             };
+            let (size, rgba) = picture.map_err(mlua::Error::runtime)?;
             let art = Rc::new(Art {
                 name: path.display().to_string(),
                 source,
                 size,
                 rgba,
+                meshes,
             });
             self.files.insert(key, Rc::downgrade(&art));
             art
@@ -123,6 +152,7 @@ fn update(
     ctx.set("camera_x", camera[0])?;
     ctx.set("camera_y", camera[1])?;
     let actors = lua.create_table()?;
+    let mut masks = vec![];
     let player = game.get(Field::Player(0));
     let last = game.get(Field::LastActor(0));
     if last < 88 {
@@ -143,6 +173,14 @@ fn update(
             actor.set("facing", game.get(Field::Facing(a)) & 255)?;
             actor.set("x", (0x600 + y - x) as i16 >> 2)?;
             actor.set("y", (0xc00 - d - z) as i16 >> 2)?;
+            for (name, v) in [("world_x", x), ("world_y", y), ("world_z", z)] {
+                actor.set(name, f64::from(v as i16) / 4.)?
+            }
+            // Counted from one. It stays the same if Lua leaves out some actors.
+            let at = [0x600 + y - x, 0xc00 - d - z];
+            let picture = game.get(Field::AnimationFrame(a));
+            masks.extend(sprites::mask(game.rom, picture, at));
+            actor.set("mask", masks.len() / sprites::MASK_WORDS)?;
             if a == u32::from(player) {
                 ctx.set("player", actor.clone())?;
             }
@@ -150,6 +188,7 @@ fn update(
         }
     }
     ctx.set("actors", actors)?;
+    snapshot.masks = masks.into();
     evaluate(lua, callback, ctx, &mut snapshot.params)
 }
 
@@ -157,7 +196,7 @@ fn evaluate(
     lua: &Lua,
     callback: Function,
     ctx: Table,
-    params: &mut [[f32; 4]; 32],
+    params: &mut [[f32; 4]; PARAM_ROWS],
 ) -> mlua::Result<()> {
     let thread = lua.create_thread(callback)?;
     thread.set_hook(
@@ -170,9 +209,9 @@ fn evaluate(
     )?;
     let rows: Table = thread.resume(ctx)?;
     if thread.status() != mlua::ThreadStatus::Finished || rows.raw_len() > params.len() {
-        return Err(mlua::Error::runtime(
-            "return up to 32 vectors without yielding",
-        ));
+        return Err(mlua::Error::runtime(format!(
+            "return up to {PARAM_ROWS} vectors without yielding"
+        )));
     }
     for i in 1..=rows.raw_len() {
         let row: [f32; 4] = rows.raw_get(i)?;
@@ -210,18 +249,23 @@ impl Game<'_> {
         };
         let frame = self.devices.frame_number();
         self.at_once(|g| {
-            let mut params = [[0.; 4]; 32];
+            let mut params = [[0.; 4]; PARAM_ROWS];
             // The outgoing map can still be fading as the next scene loads.
             if g.get(Field::Scene(0)) == scene {
-                // There is room for fifteen, so skip those out of sight.
+                // Each actor uses two rows after the count.
                 let cards = g.actor_cards();
-                for (i, [card, foot]) in cards.into_iter().take(15).enumerate() {
+                for (i, [card, foot]) in cards.into_iter().take((PARAM_ROWS - 1) / 2).enumerate() {
                     params[1 + 2 * i] = card;
                     params[2 + 2 * i] = foot;
                     params[0][0] = (i + 1) as f32;
                 }
             }
-            let effect = Snapshot { art, frame, params };
+            let effect = Snapshot {
+                art,
+                frame,
+                params,
+                masks: Default::default(),
+            };
             g.devices.change_map(|m| m.effect = Some(effect));
             Ok(())
         })
@@ -266,6 +310,24 @@ impl Game<'_> {
         }
         cards
     }
+    /// Give the map just drawn its meshes, if its effect asks for them.
+    pub(crate) fn load_surfaces(&mut self) {
+        let mut view = None;
+        self.devices
+            .change_map(|m| view = Some((m.scene_id, m.map_id)));
+        let Some((scene, map)) = view else { return };
+        let wanted = self
+            .scripts
+            .as_ref()
+            .and_then(|s| s.effects.find(scene, map))
+            .is_some_and(|(art, _)| art.meshes);
+        let id = self.world.room.as_ref().map_or(scene, |r| r.id);
+        let surfaces = wanted
+            .then(|| crate::editor::studio::packed_meshes(self, id))
+            .and_then(|r| r.inspect_err(|e| eprintln!("Meshes: {e}")).ok());
+        self.devices
+            .change_map(|m| m.surfaces = surfaces.map(Into::into))
+    }
     pub(crate) fn update_scene_effect(&mut self) -> Result {
         if self.debug.meshes {
             return self.update_mesh_overlay();
@@ -282,19 +344,14 @@ impl Game<'_> {
         let Some((id, map, camera)) = view else {
             return Ok(());
         };
-        let Some((art, callback)) = scripts
-            .effects
-            .scenes
-            .get(&id)
-            .or_else(|| scripts.effects.maps.get(&map))
-            .cloned()
-        else {
+        let Some((art, callback)) = scripts.effects.find(id, map).cloned() else {
             return Ok(());
         };
         let mut snapshot = Snapshot {
             art,
             frame: self.devices.frame_number(),
-            params: [[0.; 4]; 32],
+            params: [[0.; 4]; PARAM_ROWS],
+            masks: Default::default(),
         };
         if let Some(callback) = callback {
             let lua = scripts.lua.clone();
@@ -325,35 +382,159 @@ impl Game<'_> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn weather_follows_game_time() {
+    fn nightfall() -> (Lua, Effects) {
         let lua = Lua::new();
         let script = Path::new("tests/mods/nightfall/nightfall.lua");
         let mut effects = Effects::default();
         lua.scope(|scope| {
             let register = scope.create_function_mut(|_, (id, options)| {
-                effects.register(script, id, true, options)
+                effects.register(script, id, true, options, &|kind| {
+                    assert_eq!(kind, 126);
+                    Ok(((1024, 128), vec![0; 4 * 1024 * 128]))
+                })
             })?;
             lua.globals().set("register_map_effect", register)?;
 
             lua.load(script).exec()
         })
         .unwrap();
+        (lua, effects)
+    }
+
+    #[test]
+    fn nightfall_lights_interiors_and_stage_flashes() {
+        let (lua, effects) = nightfall();
+        // Rooms stay dry through the storm, regardless of the entrance.
+        for map in (0x56..=0x5b)
+            .chain(0x5e..=0x62)
+            .chain(0x68..=0x6e)
+            .chain([0x2b, 0x64, 0x71])
+        {
+            let (art, update) = &effects.maps[&map];
+            assert!(art.meshes);
+            let ctx = lua.create_table().unwrap();
+            ctx.set("map", map).unwrap();
+            ctx.set("seconds", 74.).unwrap();
+            let mut params = [[0.; 4]; PARAM_ROWS];
+            evaluate(&lua, update.clone().unwrap(), ctx, &mut params).unwrap();
+            assert_eq!(params[0], [0.; 4]);
+            assert_eq!(params[1][2], -f32::from(map));
+            assert!(params[1][0] > 0.);
+            for row in &params[2..2 + params[1][0] as usize] {
+                assert!(row[2] > 64. && row[3] < 0.);
+            }
+        }
+        // The Cage can have a full band, crowd and several stage flashes.
+        let crowd = lua.create_table().unwrap();
+        crowd.set("map", 0x56).unwrap();
+        crowd.set("seconds", 74.).unwrap();
+        let actors = lua
+            .load(
+                r#"
+            local actors = {}
+            for i = 1, 44 do
+                actors[i] = {kind = i <= 10 and 0x55 or 1, world_x = 500,
+                             world_y = 500, world_z = 71, mask = i}
+            end
+            return actors
+        "#,
+            )
+            .eval::<Table>()
+            .unwrap();
+        crowd.set("actors", actors).unwrap();
+        let mut stage = [[0.; 4]; PARAM_ROWS];
+        evaluate(
+            &lua,
+            effects.maps[&0x56].1.clone().unwrap(),
+            crowd,
+            &mut stage,
+        )
+        .unwrap();
+        assert_eq!(stage[1][0], 25.);
+        assert_eq!(stage[26], [500., 500., 80., -11.]);
+        assert_eq!(stage[1][3], 34.);
+        assert_eq!(stage[60][3], 44.);
+    }
+
+    #[test]
+    fn weather_follows_game_time() {
+        let (lua, effects) = nightfall();
         let (art, callback) = &effects.maps[&0x5D];
         assert!(Rc::ptr_eq(art, &effects.maps[&0x63].0));
+        // Streetlights need the meshes. Other maps do not load them.
+        assert!(art.meshes && !effects.maps[&0x2a].0.meshes);
         assert_eq!(art.size, (1, 1));
-        assert_eq!(effects.maps.len(), 36);
+        assert_eq!(effects.maps.len(), 36 + 21);
         for map in [0x08, 0x2a, 0x3a, 0x46, 0x66] {
             assert!(effects.has(0, map));
         }
-        assert!(!effects.has(3, 0x64));
+        assert!(!effects.has(0, 0x92));
         let sample = |seconds: f64| {
             let ctx = lua.create_table().unwrap();
             ctx.set("seconds", seconds).unwrap();
-            let mut params = [[0.; 4]; 32];
+            let mut params = [[0.; 4]; PARAM_ROWS];
             evaluate(&lua, callback.clone().unwrap(), ctx, &mut params).unwrap();
             params[0]
         };
+        // The car keeps to the road, at an even speed and in the direction it faces.
+        let (art, callback9) = &effects.maps[&0x09];
+        assert!(art.meshes && art.size == (1024, 128));
+        // A visible kind-32 sprite masks the original bulb. Switching it
+        // on and off must leave the other lamps and the car in sync.
+        let flicker = |covers: &[(i32, i32)]| {
+            let ctx = lua.create_table().unwrap();
+            ctx.set("seconds", 74.).unwrap();
+            ctx.set("map", 9).unwrap();
+            let actors = lua.create_table().unwrap();
+            for &(x, y) in covers {
+                let actor = lua.create_table().unwrap();
+                actor.set("kind", 32).unwrap();
+                actor.set("x", x).unwrap();
+                actor.set("y", y).unwrap();
+                actors.raw_push(actor).unwrap();
+            }
+            ctx.set("actors", actors).unwrap();
+            let mut params = [[0.; 4]; PARAM_ROWS];
+            evaluate(&lua, callback9.clone().unwrap(), ctx, &mut params).unwrap();
+            params
+        };
+        let on = flicker(&[]);
+        let off = flicker(&[(246, 108), (569, 141), (577, 317)]);
+        assert_eq!(off[1], [3., on[1][1], 5., 0.]);
+        assert_eq!(off[2..6], [on[2], on[3], on[5], on[8]]);
+        assert_eq!(on, flicker(&[]));
+        let car = |seconds: f64| {
+            let ctx = lua.create_table().unwrap();
+            ctx.set("seconds", seconds).unwrap();
+            ctx.set("map", 9).unwrap();
+            let actor = lua.create_table().unwrap();
+            for (key, v) in [
+                ("world_x", 1.),
+                ("world_y", 2.),
+                ("world_z", 64.),
+                ("mask", 1.),
+            ] {
+                actor.set(key, v).unwrap()
+            }
+            ctx.set("actors", vec![actor]).unwrap();
+            let mut params = [[0.; 4]; PARAM_ROWS];
+            evaluate(&lua, callback9.clone().unwrap(), ctx, &mut params).unwrap();
+            let row = params[1][2] as usize;
+            // Six lamps with their bulbs above the road.
+            assert_eq!((params[1][0], params[1][3], row), (6., 1., 8));
+            assert_eq!(params[3], [500., 292., 120., 64.]);
+            assert_eq!(params[row + 1], [1., 2., 64., 1.]);
+            params[row]
+        };
+        for i in 0..400 {
+            let t = i as f64 / 20.;
+            let ([x, y, dx, dy], [u, v, ..]) = (car(t), car(t + 0.05));
+            assert!((308.0..=563.).contains(&x) && (222.0..=548.).contains(&y));
+            // Not over the pavement of the square.
+            assert!(!((353.0..530.).contains(&x) && (267.0..503.).contains(&y)));
+            assert!((dx.hypot(dy) - 1.).abs() < 1e-3);
+            assert!(((u - x) * dx + (v - y) * dy - 3.5).abs() < 0.05, "at {t}");
+        }
         assert_eq!(sample(12.)[2], 0.);
         assert_eq!(sample(24.)[0], 1.);
         assert_eq!(sample(48.)[1], 1.);
@@ -402,7 +583,8 @@ mod tests {
         assert!(!map.actors.is_empty());
         // The strength is a matter of taste, but the sample has reflections on.
         assert!(effect.params[1][1] > 0.);
-        assert_eq!(effect.params[4], [456., 268., 448., 324.]);
+        // The bulb of the third lamp, and the height of the ground.
+        assert_eq!(effect.params[4], [344., 416., 120., 64.]);
         let tile = map.cells
             [crate::assets::levels::LAYER + (crate::assets::levels::BORDER + 50) * 64 + 31];
         assert_eq!(
@@ -420,7 +602,7 @@ mod tests {
             opts.set("shader", name).unwrap();
             assert!(
                 effects
-                    .register(Path::new("mod.lua"), 1, false, opts)
+                    .register(Path::new("mod.lua"), 1, false, opts, &|_| unreachable!())
                     .is_err()
             );
         }
@@ -429,11 +611,17 @@ mod tests {
             "return {{1,2,3,0/0}}",
             "coroutine.yield({})",
             "while true do end",
-            "local t={} for i=1,33 do t[i]={0,0,0,0} end return t",
+            "local t={} for i=1,65 do t[i]={0,0,0,0} end return t",
         ] {
             let f = lua.load(body).into_function().unwrap();
             assert!(
-                evaluate(&lua, f, lua.create_table().unwrap(), &mut [[0.; 4]; 32]).is_err(),
+                evaluate(
+                    &lua,
+                    f,
+                    lua.create_table().unwrap(),
+                    &mut [[0.; 4]; PARAM_ROWS]
+                )
+                .is_err(),
                 "{body}"
             );
         }

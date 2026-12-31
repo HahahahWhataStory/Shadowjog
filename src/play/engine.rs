@@ -175,6 +175,7 @@ impl Game<'_> {
         self.draw_map(level)?;
         self.devices
             .change_map(|m| m.sources = sources.map(Into::into));
+        self.load_surfaces();
         let enabled = self.get(Field::MusicSetting(0)) & 2 != 0;
         if enabled && let Some(file) = file {
             self.play_file(&file, music)?;

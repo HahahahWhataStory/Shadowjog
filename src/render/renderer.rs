@@ -2,6 +2,8 @@
 //! color math, then the passes of an effect. Effects are WGSL files, and those
 //! in the shaders folder are loaded again when they change.
 use crate::assets::levels::PADDED;
+use crate::assets::meshes::PACKED;
+use crate::assets::sprites::{MASK, MASK_FOOT, MASK_WORDS, MASKS as MOST_MASKS};
 use crate::devices::picture::{
     ATLAS, HEIGHT, MARGIN, Picture, REFLECTION_TOP, Row, SHEET_BYTES, SPRITES as COUNT, Sprite,
     TileSources, WIDTH,
@@ -9,7 +11,7 @@ use crate::devices::picture::{
 use crate::host::Window;
 use crate::render::overlay::Image;
 use crate::render::wide::ROWS;
-use crate::scripts::effects::Art;
+use crate::scripts::effects::{Art, PARAM_ROWS};
 use std::{
     fs, mem,
     path::PathBuf,
@@ -37,6 +39,10 @@ const SPRITES: Format = Format::R32Uint;
 const DEPTH: Format = Format::Depth32Float;
 /// The most sprites there can be beside the screen.
 const BESIDE: usize = 1024;
+/// Where the meshes begin in the buffer for mods, after the map and its sources.
+const SURFACES: usize = 4 * PADDED * ROWS + 1024 * mem::size_of::<TileSources>();
+/// The masks of actors follow the meshes.
+const MASKS: usize = SURFACES + 4 * PACKED;
 /// Bytes of the record `Wide` before the cells, and with them.
 const WIDE_HEAD: usize = 16;
 const WIDE: usize = WIDE_HEAD + 4 * PADDED * ROWS;
@@ -123,6 +129,7 @@ pub struct Renderer {
     wide: wgpu::Buffer,
     /// The same for the scene's map.
     loaded_map: Option<Rc<[u16]>>,
+    loaded_surfaces: Option<Rc<[u32]>>,
     data_layout: wgpu::BindGroupLayout,
     sprite_layout: wgpu::BindGroupLayout,
     draw_sprites: wgpu::RenderPipeline,
@@ -461,13 +468,9 @@ impl Renderer {
         });
         let mut renderer = Self {
             mod_layout: layout(&device, both, &[uniform, float, read, float]),
-            mod_tiles: buffer(
-                &device,
-                4 * PADDED * ROWS + 1024 * mem::size_of::<TileSources>(),
-                storage,
-            ),
+            mod_tiles: buffer(&device, MASKS + 4 * MASK_WORDS * MOST_MASKS, storage),
             mod_frame: buffer(&device, 16, wgpu::BufferUsages::UNIFORM),
-            mod_data: buffer(&device, 16 * 33, wgpu::BufferUsages::UNIFORM),
+            mod_data: buffer(&device, 16 * (1 + PARAM_ROWS), wgpu::BufferUsages::UNIFORM),
             mod_pass: None,
             mod_active: false,
             rows: buffer(&device, HEIGHT * mem::size_of::<Row>(), storage),
@@ -481,6 +484,7 @@ impl Renderer {
             loaded: None,
             wide: buffer(&device, WIDE, storage),
             loaded_map: None,
+            loaded_surfaces: None,
             data_layout,
             layers: Layers::new(&device, &sprite_layout, 0),
             margin: 0,
@@ -546,8 +550,16 @@ impl Renderer {
             layouts.push(&self.mod_layout);
             (
                 format!(
-                    "const MAP_BORDER = {}i;\nconst MAP_SIZE = vec2i({PADDED}, {ROWS});\n{}",
+                    "const PARAM_ROWS = {PARAM_ROWS}u;\nconst MAP_BORDER = {}i;\nconst MAP_SIZE = vec2i({PADDED}, {ROWS});\n\
+                     const SURFACES = {}u;\nconst MESHES = {}u;\n\
+                     const MASKS = {}u;\nconst MASK = {MASK}i;\n\
+                     const MASK_FOOT = vec2i({}, {});\n{}",
                     crate::assets::levels::BORDER,
+                    SURFACES / 4,
+                    crate::assets::meshes::MOST,
+                    MASKS / 4,
+                    MASK_FOOT[0],
+                    MASK_FOOT[1],
                     include_str!("mod_effect.wgsl")
                 ),
                 vec!["mod_pixel".to_owned()],
@@ -711,6 +723,20 @@ impl Renderer {
                 }
                 self.loaded_map = Some(cells.clone())
             }
+            let same = match (&self.loaded_surfaces, &map.surfaces) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            if !same {
+                let none = vec![0; PACKED];
+                let words = map.surfaces.as_deref().unwrap_or(&none);
+                queue.write_buffer(
+                    &self.mod_tiles,
+                    SURFACES as u64,
+                    bytemuck::cast_slice(words),
+                );
+                self.loaded_surfaces.clone_from(&map.surfaces)
+            }
         }
         let screen_count = sprites.len() as u32;
         let world = picture
@@ -838,6 +864,9 @@ impl Renderer {
             .write_buffer(&self.mod_data, 0, bytemuck::cast_slice(&data));
         self.queue
             .write_buffer(&self.mod_data, 16, bytemuck::cast_slice(&effect.params));
+        let masks = &effect.masks[..effect.masks.len().min(MASK_WORDS * MOST_MASKS)];
+        self.queue
+            .write_buffer(&self.mod_tiles, MASKS as u64, bytemuck::cast_slice(masks));
         let scene = view(&self.layers.scene);
         let inputs = self.inputs(&self.mod_frame, &scene, &scene);
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -1284,16 +1313,18 @@ mod tests {
                 name: "test".into(),
                 source: "fn shade(p: vec2i, w: vec2f, c: vec3f) -> vec3f {
                     let tile = map_tile(w, 2u);
-                    return vec3f(w.x / 255.0, game.params[0].x * f32(tile) / 42.0, textureLoad(art, vec2i(0), 0).b);
+                    return vec3f(w.x / 255.0, game.params[PARAM_ROWS - 1u].x * f32(tile) / 42.0, textureLoad(art, vec2i(0), 0).b);
                 }"
                 .into(),
                 size: (1, 1),
                 rgba: vec![0, 0, 128, 255],
+                meshes: false,
             }),
             frame: 60,
-            params: [[0.; 4]; 32],
+            params: [[0.; 4]; PARAM_ROWS],
+            masks: Default::default(),
         };
-        effect.params[0][0] = 1.;
+        effect.params[PARAM_ROWS - 1][0] = 1.;
         let mut sources = vec![TileSources::EMPTY; 1024];
         sources[7].top = 42;
         let mut cells = vec![0; PADDED * ROWS * 2];
@@ -1304,6 +1335,7 @@ mod tests {
             scene_id: 3,
             map_id: 0x64,
             sources: Some(sources.into()),
+            surfaces: None,
             camera: [20, 10],
             cells: cells.into(),
             covered: false,
@@ -1370,9 +1402,17 @@ mod tests {
         };
         let mut cells = vec![0; 2 * PADDED * ROWS];
         cells[..PADDED * ROWS].fill(1);
-        let mut params = [[0.; 4]; 32];
+        let mut params = [[0.; 4]; PARAM_ROWS];
         params[0] = [1., 0., 0., 1.];
-        params[1][1] = 1.;
+        params[1] = [0., 1., 0., 1.];
+        // It stands just below its picture, at 72, 80 on the map.
+        params[2] = [844., 532., 0., 1.];
+        let mut mask = vec![0; MASK_WORDS];
+        mask[0] = -1i32 as u32;
+        for i in 0..16 * 16 {
+            let bit = (MASK_FOOT[1] - 16 + i / 16) * MASK + MASK_FOOT[0] - 8 + i % 16;
+            mask[1 + bit / 32] |= 1 << (bit % 32)
+        }
         let actor = Sprite {
             x: 64,
             y: -18,
@@ -1387,15 +1427,18 @@ mod tests {
             camera: [0, 80],
             cells: cells.into(),
             sources: Some(sources.into()),
+            surfaces: None,
             covered: false,
             sprites: vec![],
             actors: vec![actor],
             effect: Some(Snapshot {
+                masks: mask.into(),
                 art: Rc::new(Art {
                     name: "nightfall".into(),
                     source: include_str!("../../tests/mods/nightfall/street.wgsl").into(),
                     size: (1, 1),
                     rgba: vec![0; 4],
+                    meshes: false,
                 }),
                 frame: 1,
                 params,
@@ -1440,6 +1483,24 @@ mod tests {
             .params[1][1] = 0.;
         let disabled = render(&picture);
         assert!(disabled[pixel(72, 36)] + 30 < visible[pixel(72, 36)]);
+        // On a gray road, a reflection is as large as the actor and not taller.
+        picture.sprites.clear();
+        picture.colors[1] = 12 | 12 << 5 | 12 << 10;
+        let effect = |p: &mut Picture, strength| {
+            let map = p.map.as_mut().unwrap();
+            map.effect.as_mut().unwrap().params[1][1] = strength
+        };
+        let plain = render(&picture);
+        effect(&mut picture, 1.);
+        let mirrored = render(&picture);
+        let changed = |x, y| plain[pixel(x, y)..][..3] != mirrored[pixel(x, y)..][..3];
+        assert!(changed(72, 33) && changed(72, 40));
+        for y in 31..HEIGHT {
+            for x in 0..WIDTH {
+                let near = (59..85).contains(&x) && y < 31 + 16 + 3;
+                assert!(near || !changed(x, y), "{x},{y}");
+            }
+        }
     }
     #[test]
     fn reflections_follow_flipped_tiles() {
@@ -1471,6 +1532,15 @@ mod tests {
             top: ROAD,
             pixels: [ROAD; 64],
         };
+        // Scene $019B has a pavement corner and slivers of asphalt at the
+        // kerb below the dumpster. None should start another reflection.
+        for (i, tile) in [0x0fad, 0x1721, 0x1725].into_iter().enumerate() {
+            atlas[(260 + i) * 64..(261 + i) * 64].fill(1);
+            sources[4 + i] = TileSources {
+                top: tile,
+                pixels: [tile; 64],
+            };
+        }
         sources[2].top = WALL;
         sources[3] = TileSources {
             top: WALL,
@@ -1509,15 +1579,17 @@ mod tests {
             cells[(BORDER + column) * ROWS + 20] = 3;
         }
         let effect = |source: &str| {
-            let mut params = [[0.; 4]; 32];
+            let mut params = [[0.; 4]; PARAM_ROWS];
             params[0] = [1., 0., 0., 1.];
             params[1][1] = 1.;
             Some(Snapshot {
+                masks: Default::default(),
                 art: Rc::new(Art {
                     name: "flips".into(),
                     source: source.into(),
                     size: (1, 1),
                     rgba: vec![0; 4],
+                    meshes: false,
                 }),
                 frame: 1,
                 params,
@@ -1530,6 +1602,7 @@ mod tests {
             camera: [0, 79],
             cells: cells.into(),
             sources: Some(sources.into()),
+            surfaces: None,
             covered: false,
             sprites: vec![],
             actors: vec![],
@@ -1585,6 +1658,142 @@ mod tests {
                 );
             }
         }
+        // Insert the kerb 16 pixels below the wall. A false mirror there
+        // would repeat the colored rows 32 pixels below the first image.
+        let cells = Rc::make_mut(&mut picture.map.as_mut().unwrap().cells);
+        for column in 0..32 {
+            cells[(BORDER + column) * ROWS + 22] = 4 + (column / 11) as u16;
+        }
+        let kerb = render(&picture);
+        for x in 16..240 {
+            for y in 120..123 {
+                assert_eq!(pixel(&kerb, x, y), pixel(&shot, x, y), "kerb at {x},{y}");
+            }
+        }
+    }
+    #[test]
+    fn shaders_read_the_meshes() {
+        use crate::assets::{levels::BORDER, meshes, world::Entry};
+        use crate::{devices::picture::Map, scripts::effects::Snapshot};
+        let mut r = Renderer::new(None, "sharp").unwrap();
+        let mut picture = Picture::default();
+        for row in picture.rows.iter_mut() {
+            row.brightness = 15;
+        }
+        let mut sources = vec![TileSources::EMPTY; 1024];
+        sources[1].pixels = [5; 64];
+        let entry = |value, bounds| Entry {
+            bounds,
+            value,
+            extra: 1,
+        };
+        let entries = [
+            entry(meshes::FLOOR, [0, 0, 64, 1023, 1023, 64]),
+            entry(meshes::BOX, [440, 440, 64, 479, 479, 104]),
+            entry(meshes::RAIL, [500, 420, 64, 531, 423, 98]),
+            entry(meshes::RAIL, [420, 500, 64, 423, 531, 98]),
+        ];
+        let cells = vec![1; 2 * PADDED * ROWS];
+        let graphics = meshes::Graphics {
+            sources: sources.clone(),
+            ..Default::default()
+        };
+        let baked = meshes::bake(&cells, &graphics, &entries);
+        // A light on the ground at the near left of the box. Red is the face,
+        // green the height and blue what the light reaches.
+        let source = "fn shade(p: vec2i, world: vec2f, color: vec3f) -> vec3f {
+            let s = map_surface(world);
+            // Horizontal rays at the same height pass above the low
+            // end and strike the high end, on both orientations.
+            if mesh_blocks(vec3f(504,400,84), vec3f(504,440,84))
+                || !mesh_blocks(vec3f(524,400,84), vec3f(524,440,84))
+                || mesh_blocks(vec3f(400,504,84), vec3f(440,504,84))
+                || !mesh_blocks(vec3f(400,524,84), vec3f(440,524,84)) {
+                return vec3f(1.0);
+            }
+            if s.face == 6u {
+                let expected = select(vec3f(0,-1,1), vec3f(-1,0,1), s.position.x > 490.0);
+                if distance(s.normal, normalize(expected)) > 0.01 { return vec3f(1.0); }
+            }
+            let error = distance(world_pixel(s.position), world + 0.5);
+            if error > 0.1 { return vec3f(1.0); }
+            let light = vec3f(400.0, 460.0, 74.0);
+            let lit = !mesh_blocks(light, s.position)
+                && !actor_blocks(light, s.position, vec3f(400.0, 380.0, 64.0), 2u);
+            return vec3f(f32(s.face) * 40.0, s.position.z, f32(lit) * 255.0) / 255.0;
+        }";
+        // The second actor is a post five pixels wide and twenty high, with a
+        // hole from three to five above the ground.
+        let mut masks = vec![0; 2 * MASK_WORDS];
+        for up in (1..=20).filter(|up| !(4..=5).contains(up)) {
+            for x in MASK_FOOT[0] - 2..=MASK_FOOT[0] + 2 {
+                let bit = (MASK_FOOT[1] - up) * MASK + x;
+                masks[MASK_WORDS + 1 + bit / 32] |= 1 << (bit % 32)
+            }
+        }
+        let [cx, cy] = [256, 160];
+        picture.map = Some(Map {
+            scene_id: 1,
+            map_id: 9,
+            camera: [cx as i32, cy as i32 - 1],
+            cells: cells.into(),
+            sources: Some(sources.into()),
+            surfaces: Some(meshes::pack(&baked, &entries).into()),
+            covered: false,
+            sprites: vec![],
+            actors: vec![],
+            effect: Some(Snapshot {
+                art: Rc::new(Art {
+                    name: "meshes".into(),
+                    source: source.into(),
+                    size: (1, 1),
+                    rgba: vec![0; 4],
+                    meshes: true,
+                }),
+                frame: 1,
+                params: [[0.; 4]; PARAM_ROWS],
+                masks: masks.into(),
+            }),
+        });
+        r.present(&picture, 1, (0, 0)).unwrap();
+        assert!(r.mod_active);
+        let shot = r.capture(1).unwrap().2;
+        let pixel = |x: usize, y: usize| {
+            let at = 3 * ((4 * y + 2) * 4 * WIDTH + 4 * x + 2);
+            [shot[at], shot[at + 1], shot[at + 2]]
+        };
+        for y in (0..HEIGHT).step_by(3) {
+            for x in (0..WIDTH).step_by(3) {
+                let p = &baked[(cy + y) * meshes::WIDTH + cx + x + 8 * BORDER];
+                let [face, z, _] = pixel(x, y);
+                assert_eq!(face, 40 * p.face as u8, "pixel {x},{y}");
+                assert!((z as f32 - p.at[2]).abs() <= 1., "pixel {x},{y}");
+            }
+        }
+        let lit = |x: i32, y: i32, z: i32| {
+            let column = 384 + y - x - cx as i32;
+            pixel(column as usize, (768 - (x + y) / 2 - z) as usize - cy)[2] == 255
+        };
+        // The shadow begins at its foot, has its width and lets light through.
+        for (x, y, expected) in [
+            (400, 384, true),
+            (400, 378, false),
+            (400, 350, false),
+            (400, 315, true),
+            (420, 350, true),
+        ] {
+            assert_eq!(lit(x, y, 64), expected, "post at {x},{y}");
+        }
+        // The side toward the light, the ground before it, and beside it.
+        assert!(lit(440, 460, 84) && lit(420, 460, 64) && lit(470, 380, 64));
+        // The box shades its own side around the corner.
+        assert!(!lit(470, 440, 84) && !lit(460, 440, 90));
+        // Without meshes the shader finds none, also after a map that had some.
+        picture.map.as_mut().unwrap().surfaces = None;
+        r.present(&picture, 2, (0, 0)).unwrap();
+        let shot = r.capture(2).unwrap().2;
+        let at = 3 * ((4 * 100 + 2) * 4 * WIDTH + 4 * 100 + 2);
+        assert_ne!(shot[at], 80);
     }
     #[test]
     fn effects_compile_and_draw() {
