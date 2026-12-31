@@ -28,6 +28,64 @@ TEXT.my_own_message = "This line is new."
 
 A changed text changes wherever it appears. The names are in `text`. Texts can have up to 255 plain ASCII characters and wrap by themselves, but a longer one may not fit its window. In speech, `|` marks a keyword. You can add messages and conversations. Use existing keywords and actor types.
 
+## Scene effects
+
+Use a plain Lua file to select a WGSL shader per scene. A shader can draw custom graphics, tint the map, light moving actors and animate weather. The GPU runs it once per native pixel before the F3 shader. Software rendering skips the visual pass. The last registration for a scene wins.
+
+For a pool of light that follows the player, put this in `mods/lighting.lua` and the shader below in `mods/lamp.wgsl`.
+
+```lua
+register_scene_effect(SCENE.morgue_003, {
+    shader = "lamp.wgsl",
+    update = function(view)
+        local hour = (18 + view.seconds / 60) % 24
+        local sun = math.max(0, math.cos((hour - 12) * math.pi / 12))
+        local actor = view.player
+        if not actor then return {{0, 0, 0, sun}} end
+        return {{actor.x, actor.y, 1, sun}}
+    end
+})
+```
+
+```wgsl
+fn shade(p: vec2i, world: vec2f, color: vec3f) -> vec3f {
+    let light = game.params[0];
+    let d = length((world - light.xy) * vec2f(1.0, 1.8));
+    let pool = light.z * (1.0 - smoothstep(5.0, 40.0, d));
+    let ambient = mix(vec3f(0.35, 0.43, 0.70), vec3f(1.0), light.w);
+    return color * (ambient + vec3f(0.9, 0.65, 0.4) * pool);
+}
+```
+
+### Lua inputs
+
+The optional `update(view)` runs during game frame updates, including in software mode. Return a dense list of up to 32 rows of four finite numbers each. Row 1 becomes `game.params[0]`. Unused rows are zero. Keep the callback short and use the snapshot below. Yielding, calling a waiting behavior, exceeding 200,000 Lua instructions or returning invalid values disables that registration until reload.
+
+| Lua field | Meaning |
+|---|---|
+| `view.frame`, `view.seconds` | Frames and seconds since console start, including the title. Continues across scenes, freezes when emulation stops and resets on console restart. The clock is independent of save slots. |
+| `view.scene` | Scene ID |
+| `view.camera_x`, `view.camera_y` | Scroll of the central 256-pixel view in map pixels |
+| `view.actors` | Array of active actors with a sprite frame and no hidden flag, including offscreen actors |
+| `view.player` | Player entry if present, otherwise `nil` |
+
+Each actor has `id` (slot), `object`, `kind`, `facing`, and projected map coordinates `x` and `y`. For headlights, select the car by object or kind, pass its position and direction in a row, and use the distance along and across that direction to shape a cone. Lua can also animate fixed stage lights with `math.sin(view.seconds)`.
+
+### Shader inputs
+
+Define `shade` as above. The engine supplies the fragment entry point, protects layer 3 windows and text, skips fully covered maps and limits output to the display brightness. Return RGB in screen space.
+
+| WGSL name | Meaning |
+|---|---|
+| `p`, `world` | Native screen pixel and projected map pixel. The engine subtracts the widescreen margin and accounts for the first visible scanline. |
+| `game.camera`, `game.margin`, `game.scene_id` | Scroll, side width and scene number as floats |
+| `frame.time`, `frame.number`, `SIZE` | Game seconds, frame number and native image size |
+| `info_at(p)` | Layer, depth, palette index and brightness. Check `.x == SPRITE` to skip reflections on actors. |
+| `scene_at(p)`, `textureLoad(background, p, 0).rgb` | Original color with and without sprites |
+| `art` | Optional PNG texture, or a transparent pixel by default |
+
+Add `texture = "lights.png"` beside `shader` for an RGBA atlas, noise tile or map mask up to 2048 × 2048. For example, sample a map overlay with `let decal = textureLoad(art, vec2i(world), 0);` and blend with `mix(color, decal.rgb, decal.a)`. Both filenames must refer to regular files beside the Lua script. Press F5 during play to reload and restart the scene. Shader compilation errors appear in the console and leave the underlying picture visible. For a headless GPU capture, pass `--shader=sharp`.
+
 ## Music
 
 Place a music file beside the Lua file that uses it. Pass just the filename, without folders. Supported formats are SPC v0.30, PCM WAV, MP3, Ogg Vorbis and FLAC. Use mono or stereo recordings. Recordings repeat until replaced or stopped. SPC playback follows the program inside the file, including its loop points.

@@ -389,6 +389,7 @@ impl Game<'_> {
         if dirty {
             self.sprites()
         }
+        self.update_scene_effect()?;
         self.portrait_tiles();
         self.advance(1100);
         self.stage_buttons();

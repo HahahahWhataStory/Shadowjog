@@ -110,6 +110,8 @@ pub struct Sprite {
 pub struct Map {
     /// Both layers, column by column, in the format of the tile maps.
     pub cells: Rc<[u16]>,
+    pub scene_id: u16,
+    pub effect: Option<crate::scripts::effects::Snapshot>,
     pub camera: [i32; 2],
     /// Windows cover the whole screen, so the sides are black.
     pub covered: bool,

@@ -39,7 +39,10 @@ impl Game<'_> {
                 })
                 .into();
             let camera = [Field::ScrollX(0), Field::ScrollY(0)].map(|p| i32::from(g.get(p) >> 2));
+            let scene_id = g.get(Field::Scene(0));
             g.devices.show_map(Some(Map {
+                scene_id,
+                effect: None,
                 cells,
                 camera,
                 covered: false,

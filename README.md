@@ -145,6 +145,16 @@ Each running script is a coroutine. Use `wait(EXAMINE | TALK)` to offer actions,
 
 For a portrait conversation, see [the registration and reply script](tests/mods/conversation/contact_5000.lua) and [the Matchbox that calls it](tests/mods/conversation/matchbox_126.lua). Try them with `--mods=tests/mods/conversation` in place of the workshop mod option. The reply receives `self` and a topic. Topic `0xFF` is the greeting, `0xFE` is Talk, and Ask about passes a keyword ID. See [the scripting reference](src/extract/api/README.md) for more examples.
 
+### Daylight, weather and lights
+
+Try [Nightfall](tests/mods/nightfall/nightfall.lua) with `cargo run --release -- --mods=tests/mods/nightfall`. Leave the title screen idle for the rainy intersection. The playable street in scene `002` also uses the effect. The sample cycles through a day in 96 seconds, with a separate 41-second rain cycle. Change `day_seconds` or the `shower` function in Lua to set the pace.
+
+[Scene effects](src/extract/api/README.md#scene-effects) combine Lua, a [WGSL shader](tests/mods/nightfall/street.wgsl) and an optional PNG. They require GPU rendering and work with the F3 display shaders and widescreen. To capture the intersection, run
+
+```sh
+cargo run -- --headless --mods=tests/mods/nightfall --shader=sharp --frames=4600 --capture=4568
+```
+
 ### Play custom music
 
 Put a plain Lua file and its music in the same folder. This example replaces the music in both playable morgue scenes.

@@ -17,6 +17,7 @@ mlua = { version = "0.11", features = ["lua54", "vendored"] }
 rfd = "0.18"
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "wav", "pcm", "ogg", "vorbis", "flac"] }
 rtrb = { version = "0.3", default-features = false }
+png = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 # DirectInput. The same version as in wgpu.

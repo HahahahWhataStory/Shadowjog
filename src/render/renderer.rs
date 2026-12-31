@@ -8,6 +8,7 @@ use crate::devices::picture::{
 use crate::host::Window;
 use crate::render::overlay::Image;
 use crate::render::wide::ROWS;
+use crate::scripts::effects::Art;
 use std::{
     fs, mem,
     path::PathBuf,
@@ -86,7 +87,19 @@ pub enum Sides {
     Card = 2,
     Title = 3,
 }
+struct ScenePass {
+    pipeline: wgpu::RenderPipeline,
+    bindings: wgpu::BindGroup,
+    output: wgpu::Texture,
+}
+
 pub struct Renderer {
+    mod_layout: wgpu::BindGroupLayout,
+    mod_frame: wgpu::Buffer,
+    mod_data: wgpu::Buffer,
+    // Remember failed compilations too, until a script reload or width change.
+    mod_pass: Option<(Rc<Art>, Option<ScenePass>)>,
+    mod_active: bool,
     pub sides: Sides,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -423,6 +436,11 @@ impl Renderer {
             })
         });
         let mut renderer = Self {
+            mod_layout: layout(&device, both, &[uniform, float]),
+            mod_frame: buffer(&device, 16, wgpu::BufferUsages::UNIFORM),
+            mod_data: buffer(&device, 16 * 33, wgpu::BufferUsages::UNIFORM),
+            mod_pass: None,
+            mod_active: false,
             rows: buffer(&device, HEIGHT * mem::size_of::<Row>(), storage),
             memory: buffer(&device, SHEET_BYTES + ATLAS, storage),
             palettes: buffer(&device, 512, storage),
@@ -480,12 +498,35 @@ impl Renderer {
                 return Err(format!("Unknown shader {name}. Try {}", names().join(", ")));
             }
         };
-        let passes = passes(&source);
+        let passes = self.compile(name, &source, false)?;
+        Ok(Effect {
+            name: name.into(),
+            changed,
+            passes,
+        })
+    }
+    fn compile(
+        &self,
+        name: &str,
+        source: &str,
+        scene_pass: bool,
+    ) -> Result<Vec<wgpu::RenderPipeline>> {
+        let mut layouts = vec![&self.effect_layout];
+        let (extra, passes, format) = if scene_pass {
+            layouts.push(&self.mod_layout);
+            (
+                include_str!("mod_effect.wgsl"),
+                vec!["mod_pixel".to_owned()],
+                SCENE,
+            )
+        } else {
+            ("", passes(source), self.format)
+        };
         if passes.is_empty() {
             return Err(format!("Shader {name} has no @fragment function"));
         }
         let prelude = format!(
-            "const SIZE = vec2f({}.0, {HEIGHT}.0);\n{}",
+            "const SIZE = vec2f({}.0, {HEIGHT}.0);\n{}{extra}",
             width(self.margin),
             include_str!("effect.wgsl")
         );
@@ -517,8 +558,8 @@ impl Renderer {
                     &self.device,
                     &module,
                     ["effect_corner", pass],
-                    &[&self.effect_layout],
-                    &[if i == last { self.format } else { BETWEEN }],
+                    &layouts,
+                    &[if i == last { format } else { BETWEEN }],
                     false,
                 )
             };
@@ -533,11 +574,7 @@ impl Renderer {
         if let Some(e) = invalid {
             return Err(format!("Shader {name}: {e}"));
         }
-        Ok(Effect {
-            name: name.into(),
-            changed,
-            passes: pipelines,
-        })
+        Ok(pipelines)
     }
     /// Use another effect. If it has a mistake, the old one stays.
     pub fn choose(&mut self, name: &str) -> Result {
@@ -550,6 +587,8 @@ impl Renderer {
         if margin == self.margin {
             return Ok(());
         }
+        self.mod_pass = None;
+        self.mod_active = false;
         self.margin = margin;
         self.layers = Layers::new(&self.device, &self.sprite_layout, margin);
         // Effects have the size as a constant. The file may have a mistake by now.
@@ -562,21 +601,26 @@ impl Renderer {
     /// Put a menu over the picture, or take it away.
     pub fn set_overlay(&mut self, image: Option<&Image>) {
         self.overlay = image.map(|image| {
-            let size = (image.width as u32, image.height as u32);
-            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-            let target = texture(&self.device, size, SCENE, usage);
-            self.queue.write_texture(
-                target.as_image_copy(),
+            self.upload(
+                (image.width as u32, image.height as u32),
                 bytemuck::cast_slice(&image.pixels),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * size.0),
-                    rows_per_image: None,
-                },
-                target.size(),
-            );
-            target
-        })
+            )
+        });
+    }
+    fn upload(&self, size: (u32, u32), pixels: &[u8]) -> wgpu::Texture {
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let target = texture(&self.device, size, SCENE, usage);
+        self.queue.write_texture(
+            target.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * size.0),
+                rows_per_image: None,
+            },
+            target.size(),
+        );
+        target
     }
     /// Load the effect again if its file is new. A mistake in it leaves the old one.
     pub fn reload(&mut self) {
@@ -666,6 +710,104 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
     }
+    fn scene_pass(&self, art: &Art) -> Result<ScenePass> {
+        let pipeline = self.compile(&art.name, &art.source, true)?.remove(0);
+        let texture_view = view(&self.upload(art.size, &art.rgba));
+        let bindings = group(
+            &self.device,
+            &self.mod_layout,
+            vec![
+                self.mod_data.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&texture_view),
+            ],
+        );
+        let output = texture(
+            &self.device,
+            (width(self.margin), HEIGHT as u32),
+            SCENE,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        Ok(ScenePass {
+            pipeline,
+            bindings,
+            output,
+        })
+    }
+
+    fn draw_mod(&mut self, picture: &Picture) {
+        self.mod_active = false;
+        let Some(map) = picture.map.as_ref().filter(|m| !m.covered) else {
+            return;
+        };
+        let Some(effect) = &map.effect else { return };
+        if !self
+            .mod_pass
+            .as_ref()
+            .is_some_and(|(art, _)| Rc::ptr_eq(art, &effect.art))
+        {
+            let pass = self
+                .scene_pass(&effect.art)
+                .inspect_err(|e| eprintln!("{e}"))
+                .ok();
+            self.mod_pass = Some((effect.art.clone(), pass));
+        }
+        let Some((_, Some(pass))) = &self.mod_pass else {
+            return;
+        };
+        let n = effect.frame as f32;
+        let frame = [width(self.margin) as f32, HEIGHT as f32, n / 60.0988, n];
+        let data = [
+            map.camera[0] as f32,
+            map.camera[1] as f32,
+            self.margin as f32,
+            map.scene_id as f32,
+        ];
+        self.queue
+            .write_buffer(&self.mod_frame, 0, bytemuck::cast_slice(&frame));
+        self.queue
+            .write_buffer(&self.mod_data, 0, bytemuck::cast_slice(&data));
+        self.queue
+            .write_buffer(&self.mod_data, 16, bytemuck::cast_slice(&effect.params));
+        let scene = view(&self.layers.scene);
+        let inputs = self.inputs(&self.mod_frame, &scene, &scene);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let output = view(&pass.output);
+            let mut draw = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[clear(&output)],
+                ..Default::default()
+            });
+            draw.set_pipeline(&pass.pipeline);
+            draw.set_bind_group(0, &inputs, &[]);
+            draw.set_bind_group(1, &pass.bindings, &[]);
+            draw.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.mod_active = true;
+    }
+
+    fn inputs(
+        &self,
+        frame: &wgpu::Buffer,
+        scene: &wgpu::TextureView,
+        previous: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        use wgpu::BindingResource::{Sampler, TextureView};
+        group(
+            &self.device,
+            &self.effect_layout,
+            vec![
+                frame.as_entire_binding(),
+                TextureView(scene),
+                TextureView(&view(&self.layers.background)),
+                TextureView(&view(&self.layers.info)),
+                TextureView(previous),
+                Sampler(&self.samplers[0]),
+                Sampler(&self.samplers[1]),
+            ],
+        )
+    }
+
     /// Run the effect into the middle of the target, with bars at two sides.
     fn draw_effect(&mut self, target: &wgpu::Texture, number: usize) {
         let (width, height) = (target.width() as f32, target.height() as f32);
@@ -693,25 +835,14 @@ impl Renderer {
             self.between
                 .push(texture(&self.device, size, BETWEEN, usage))
         }
-        let layers = &self.layers;
-        let [scene, background, info] = [&layers.scene, &layers.background, &layers.info].map(view);
+        let scene = view(match &self.mod_pass {
+            Some((_, Some(pass))) if self.mod_active => &pass.output,
+            _ => &self.layers.scene,
+        });
         let mut previous = scene.clone();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (i, pipeline) in self.effect.passes.iter().enumerate() {
-            use wgpu::BindingResource::{Sampler, TextureView};
-            let inputs = group(
-                &self.device,
-                &self.effect_layout,
-                vec![
-                    self.frame.as_entire_binding(),
-                    TextureView(&scene),
-                    TextureView(&background),
-                    TextureView(&info),
-                    TextureView(&previous),
-                    Sampler(&self.samplers[0]),
-                    Sampler(&self.samplers[1]),
-                ],
-            );
+            let inputs = self.inputs(&self.frame, &scene, &previous);
             let output = view(self.between.get(i).unwrap_or(target));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[clear(&output)],
@@ -753,6 +884,7 @@ impl Renderer {
     pub fn present(&mut self, picture: &Picture, number: usize, size: (usize, usize)) -> Result {
         use wgpu::CurrentSurfaceTexture::*;
         self.draw_scene(picture);
+        self.draw_mod(picture);
         let (width, height) = (size.0 as u32, size.1 as u32);
         // A minimized window has no size.
         if let Some((surface, config)) = &mut self.surface
@@ -1068,6 +1200,57 @@ mod tests {
             assert_eq!(gpu[3 * x..3 * x + 3], rgb);
             assert_eq!(cpu[2 * x].to_be_bytes()[1..], rgb)
         }
+    }
+    #[test]
+    fn scene_pass_tracks_map_and_restores_display_shader() {
+        use crate::{devices::picture::Map, scripts::effects::Snapshot};
+        let mut r = Renderer::new(None, "sharp").unwrap();
+        let mut picture = Picture::default();
+        for row in &mut picture.rows {
+            row.brightness = 15;
+        }
+        let mut effect = Snapshot {
+            art: Rc::new(Art {
+                name: "test".into(),
+                source: "fn shade(p: vec2i, w: vec2f, c: vec3f) -> vec3f {
+                    return vec3f(w.x / 255.0, game.params[0].x, textureLoad(art, vec2i(0), 0).b);
+                }"
+                .into(),
+                size: (1, 1),
+                rgba: vec![0, 0, 128, 255],
+            }),
+            frame: 60,
+            params: [[0.; 4]; 32],
+        };
+        effect.params[0][0] = 1.;
+        picture.map = Some(Map {
+            scene_id: 3,
+            camera: [20, 10],
+            cells: vec![0; PADDED * ROWS * 2].into(),
+            covered: false,
+            sprites: vec![],
+            effect: Some(effect),
+        });
+        for wide in [false, true] {
+            r.set_wide(wide).unwrap();
+            r.present(&picture, 60, (0, 0)).unwrap();
+            let at = (r.margin as usize + 32) * 4 * 3;
+            assert_eq!(r.capture(60).unwrap().2[at..at + 3], [52, 255, 128]);
+        }
+        picture.map.as_mut().unwrap().covered = true;
+        r.present(&picture, 61, (0, 0)).unwrap();
+        assert!(!r.mod_active);
+        picture.map = None;
+        r.present(&picture, 62, (0, 0)).unwrap();
+        assert!(r.capture(62).unwrap().2.iter().all(|&v| v == 0));
+        assert_eq!(r.effect(), "sharp");
+        assert!(r.compile("bad", "broken", true).is_err());
+        r.compile(
+            "street",
+            include_str!("../../tests/mods/nightfall/street.wgsl"),
+            true,
+        )
+        .unwrap();
     }
     #[test]
     fn effects_compile_and_draw() {

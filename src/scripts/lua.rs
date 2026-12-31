@@ -55,7 +55,7 @@ struct Task {
     thread: Thread,
 }
 pub struct Scripts {
-    lua: Lua,
+    pub(super) lua: Lua,
     scripts: HashMap<u16, Script>,
     tasks: [Option<Task>; TASKS],
     steps: Rc<Cell<u32>>,
@@ -69,6 +69,7 @@ pub struct Scripts {
     /// Conversations added by mods: the script that replies, and the original
     /// conversation that lends its portrait and music.
     conversations: HashMap<u16, u16>,
+    pub(super) effects: super::effects::Effects,
     pub(crate) scene_music: HashMap<u16, PathBuf>,
 }
 
@@ -176,15 +177,21 @@ fn plain(s: &[u8]) -> Result<Vec<u8>> {
     }
     Ok(s.to_vec())
 }
-// A script may name a music file next to itself, never a path elsewhere.
+// Mods may only name files next to the registering script.
 fn music_path(script: &Path, filename: &str) -> Result<PathBuf> {
+    sibling(script, filename, "music")
+}
+pub(super) fn sibling(script: &Path, filename: &str, kind: &str) -> Result<PathBuf> {
     let path = Path::new(filename);
     if path.file_name() != Some(path.as_os_str()) || filename.contains(['/', '\\', ':']) {
-        return Err("music must be a filename next to the Lua script".into());
+        return Err(format!("{kind} must be a filename next to the Lua script"));
     }
     let file = script.with_file_name(filename);
     if file.is_symlink() || !file.is_file() {
-        return Err(format!("{}: expected a regular music file", file.display()));
+        return Err(format!(
+            "{}: expected a regular {kind} file",
+            file.display()
+        ));
     }
     Ok(file)
 }
@@ -218,6 +225,7 @@ fn run_plain(
     path: &Path,
     chunk: mlua::Chunk,
     scene_music: &mut HashMap<u16, PathBuf>,
+    effects: &mut super::effects::Effects,
 ) -> Result {
     let globals = lua.globals();
     lua.scope(|scope| {
@@ -229,7 +237,12 @@ fn run_plain(
             Ok(())
         })?;
         globals.raw_set("register_scene_music", register)?;
+        let effect = scope.create_function_mut(|_, (id, options): (u16, Table)| {
+            effects.register(path, id, options)
+        })?;
+        globals.raw_set("register_scene_effect", effect)?;
         chunk.exec()?;
+        globals.raw_set("register_scene_effect", Value::Nil)?;
         globals.raw_set("register_scene_music", Value::Nil)
     })
     .map_err(|e| e.to_string())
@@ -287,8 +300,9 @@ impl Scripts {
         }
         lua.load("seal()").exec().map_err(|e| e.to_string())?;
         let mut scene_music = HashMap::new();
+        let mut effects = super::effects::Effects::default();
         for path in plain {
-            run_plain(&lua, &path, chunk(&path)?, &mut scene_music)?;
+            run_plain(&lua, &path, chunk(&path)?, &mut scene_music, &mut effects)?;
         }
         let mut scripts = HashMap::new();
         for (id, name, path) in found {
@@ -342,6 +356,7 @@ impl Scripts {
             changed,
             conversations,
             scene_music,
+            effects,
             tasks: [const { None }; TASKS],
             steps: Rc::default(),
             pure,
@@ -676,7 +691,7 @@ mod tests {
             assert(not pcall(register_scene_music, 3, "missing.spc"))
         "#,
         );
-        run_plain(&lua, script, chunk, &mut tracks).unwrap();
+        run_plain(&lua, script, chunk, &mut tracks, &mut Default::default()).unwrap();
         assert_eq!(tracks[&3], Path::new("tests/fixtures/jazz.spc"));
         assert!(
             lua.globals()

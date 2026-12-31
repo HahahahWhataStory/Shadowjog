@@ -9,6 +9,8 @@ The game draws its picture on the graphics card and then runs one of these effec
 | crt | A curved tube with scan lines, a slot mask and glow |
 | lights | Glow around bright colors, and soft shadows below sprites. Text stays as it is |
 
+For map lighting, weather or custom graphics driven by Lua, see [scene effects](../src/extract/api/README.md#scene-effects). These run before the display shader and supply its `scene` texture. The `background` and `info` textures retain the original game data.
+
 ## Write your own
 
 Put a WGSL file in this folder, next to the executable's working directory. Its name without `.wgsl` is the name of the effect. While it is in use, the game loads it again within half a second of a change. If it has a mistake, the console names the line and the old version stays. A file named like a built-in effect replaces it.
@@ -25,7 +27,7 @@ fn main(in: Input) -> @location(0) vec4f {
 
 Each `@fragment` function is a pass. They run in the order of the file. The last one draws to the window, those before it to a floating-point image as large as the picture on the screen, which the next pass finds in `previous`. See `crt.wgsl` for a glow in two passes.
 
-[effect.wgsl](../src/effect.wgsl) is put in front of each file. It declares:
+[effect.wgsl](../src/render/effect.wgsl) is put in front of each file. It declares:
 
 | Name | Contents |
 |---|---|
