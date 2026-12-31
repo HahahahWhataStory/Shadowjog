@@ -4,6 +4,7 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::{Asset, Place};
+use crate::devices::picture::TileSources;
 use crate::state::Field;
 use crate::state::tables::*;
 
@@ -583,7 +584,7 @@ impl Game<'_> {
         Ok(planes)
     }
     /// Draw every combined tile into video memory.
-    pub(crate) fn draw_tiles(&mut self) -> Result {
+    pub(crate) fn draw_tiles(&mut self, mut sources: Option<&mut [TileSources]>) -> Result {
         self.set(Field::CacheHead(0), 0);
         for i in (0..0x80u32).step_by(2) {
             CACHE_KEY.set_word(self, i, NONE);
@@ -600,6 +601,20 @@ impl Game<'_> {
                         break;
                     }
                     let over = self.tile_planes(tile)?;
+                    // Use the very same flipped ink as the compositor. Transparent
+                    // pixels of a wall or kerb leave the road beneath it exposed.
+                    if let Some(tiles) = &mut sources {
+                        let source = &mut tiles[t as usize / 2];
+                        source.top = tile;
+                        for row in 0..8 {
+                            let ink = over.iter().fold(0, |mask, plane| mask | plane[row]);
+                            for x in 0..8 {
+                                if ink & (0x80 >> x) != 0 {
+                                    source.pixels[row * 8 + x] = tile;
+                                }
+                            }
+                        }
+                    }
                     for row in 0..8 {
                         let mask = if i == 0 {
                             255

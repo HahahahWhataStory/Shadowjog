@@ -926,7 +926,7 @@ mod tests {
         let base = game
             .at_once(|g| {
                 g.load_map(id)?;
-                g.draw_tiles()?;
+                g.draw_tiles(None)?;
                 for i in 1..=g.get(Field::ColorCount(0)) {
                     let index = g.get(Field::MapPalette(2 * i as u32));
                     video::colors(

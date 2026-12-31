@@ -1,7 +1,7 @@
 -- All entrances share one clock. Change to 1440 for a 24-minute day.
 local day_seconds = 96
 -- Scale mirrored scenery, actors and streetlight streaks. Zero leaves just wet ground.
-local reflection_multiplier = 1.0
+local reflection_multiplier = 0.5
 local outdoor = {
     -- Streets, plazas, parks, yards and cemeteries
     0x08, 0x09, 0x0A, 0x0C, 0x14, 0x1A, 0x1C, 0x1D, 0x1E, 0x21, 0x22,

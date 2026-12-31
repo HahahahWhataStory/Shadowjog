@@ -40,25 +40,9 @@ impl Game<'_> {
                 .into();
             let camera = [Field::ScrollX(0), Field::ScrollY(0)].map(|p| i32::from(g.get(p) >> 2));
             let scene_id = g.get(Field::Scene(0));
-            let sources = g
-                .scripts
-                .as_ref()
-                .is_some_and(|s| s.effects.has(scene_id, g.map_id))
-                .then(|| {
-                    (0..1024)
-                        .map(|i| {
-                            [TILE_NEAR, TILE_MIDDLE, TILE_FAR]
-                                .into_iter()
-                                .map(|layer| layer.word(g, 2 * i))
-                                .find(|&tile| tile != 0)
-                                .unwrap_or(0)
-                                & 0x3fff
-                        })
-                        .collect()
-                });
             g.devices.show_map(Some(Map {
                 map_id: g.map_id,
-                sources,
+                sources: None,
                 scene_id,
                 effect: None,
                 cells,

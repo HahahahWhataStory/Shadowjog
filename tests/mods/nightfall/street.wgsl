@@ -62,11 +62,12 @@ fn blurred_world(p: vec2f, distance: f32) -> vec3f {
 // Search the map and actor image, including the area above the viewport.
 // The pointer, health bar and menus are never drawn into this image.
 fn reflection(p: vec2i, world: vec2f, shift: vec2f) -> vec3f {
-    for (var h = 2; h <= 52; h += 2) {
+    for (var h = 1; h <= 52; h++) {
         let kind = world_layer(p - vec2i(0, h));
         if kind == BACKDROP { break; }
-        if kind == SPRITE || surface(map_tile(world - vec2f(0.0, f32(h)), kind)) == 0.0 {
-            let source = vec2f(p - vec2i(0, 2 * h)) + shift;
+        if kind == SPRITE || surface(map_pixel_tile(world - vec2f(0.0, f32(h)), kind)) == 0.0 {
+            // Mirror around the half-pixel boundary between the object and ground.
+            let source = vec2f(p - vec2i(0, 2 * h - 1)) + shift;
             let fade = smoothstep(4.0, 52.0, f32(h));
             return blurred_world(source, fade) * (1.0 - fade);
         }
@@ -93,7 +94,7 @@ fn shade(p: vec2i, world: vec2f, color: vec3f) -> vec3f {
     let sun = mix(night, vec3f(1.0), sky.x) + vec3f(0.27, 0.08, -0.07) * sky.y;
     var c = color * sun * (1.0 - 0.18 * sky.z);
     let multiplier = game.params[1].y;
-    let material = surface(map_tile(world, layer.x));
+    let material = surface(map_pixel_tile(world, layer.x));
     var wet = material * sky.w;
     var shift = vec2f(0.0);
     let grain = noise(floor(world * vec2f(0.24, 1.0)));

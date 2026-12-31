@@ -160,7 +160,12 @@ impl Game<'_> {
         self.place_party()?;
         self.place_objects()?;
         self.place_camera()?;
-        self.draw_tiles()?;
+        let mut sources = self
+            .scripts
+            .as_ref()
+            .is_some_and(|s| s.effects.has(id, map))
+            .then(|| vec![crate::devices::picture::TileSources::EMPTY; 1024]);
+        self.draw_tiles(sources.as_deref_mut())?;
         let colors = self.get(Field::ColorsPending(0)).wrapping_add(1);
         self.set(Field::ColorsPending(0), colors);
         if self.world.room.as_ref().is_some_and(|r| r.blank) {
@@ -168,6 +173,8 @@ impl Game<'_> {
         }
         let level = self.level_tiles(map)?;
         self.draw_map(level)?;
+        self.devices
+            .change_map(|m| m.sources = sources.map(Into::into));
         let enabled = self.get(Field::MusicSetting(0)) & 2 != 0;
         if enabled && let Some(file) = file {
             self.play_file(&file, music)?;

@@ -107,6 +107,21 @@ pub struct Sprite {
     pub rank: u32,
     pub shader: u32,
 }
+/// Source graphics in combined-tile coordinates. Bit 14 mirrors X, bit 15 mirrors Y.
+/// The shader reads the header followed by 64 pixels as packed 16-bit words.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TileSources {
+    pub top: u16,
+    pub pixels: [u16; 64],
+}
+impl TileSources {
+    pub const EMPTY: Self = Self {
+        top: 0,
+        pixels: [0; 64],
+    };
+}
+
 /// The whole map of a scene. The game's screen shows a part of it.
 #[derive(Clone)]
 pub struct Map {
@@ -114,8 +129,8 @@ pub struct Map {
     pub cells: Rc<[u16]>,
     pub scene_id: u16,
     pub map_id: u16,
-    /// Top source tile for each combined tile, before flips and palette selection.
-    pub sources: Option<Rc<[u16]>>,
+    /// Only built for maps with a registered effect.
+    pub sources: Option<Rc<[TileSources]>>,
     pub effect: Option<crate::scripts::effects::Snapshot>,
     pub camera: [i32; 2],
     /// Windows cover the whole screen, so the sides are black.

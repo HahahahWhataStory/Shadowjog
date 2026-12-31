@@ -35,7 +35,7 @@ impl Scene {
         };
         g.at_once(|g| {
             g.load_map(map)?;
-            g.draw_tiles()?;
+            g.draw_tiles(None)?;
             let bg = g.get(Field::Backdrop(0));
             video::colors(&mut g.devices, 0, &bg.to_le_bytes());
             for i in 1..=g.get(Field::ColorCount(0)) {

@@ -4,7 +4,7 @@
 use crate::assets::levels::PADDED;
 use crate::devices::picture::{
     ATLAS, HEIGHT, MARGIN, Picture, REFLECTION_TOP, Row, SHEET_BYTES, SPRITES as COUNT, Sprite,
-    WIDTH,
+    TileSources, WIDTH,
 };
 use crate::host::Window;
 use crate::render::overlay::Image;
@@ -461,7 +461,11 @@ impl Renderer {
         });
         let mut renderer = Self {
             mod_layout: layout(&device, both, &[uniform, float, read, float]),
-            mod_tiles: buffer(&device, 4 * PADDED * ROWS, storage),
+            mod_tiles: buffer(
+                &device,
+                4 * PADDED * ROWS + 1024 * mem::size_of::<TileSources>(),
+                storage,
+            ),
             mod_frame: buffer(&device, 16, wgpu::BufferUsages::UNIFORM),
             mod_data: buffer(&device, 16 * 33, wgpu::BufferUsages::UNIFORM),
             mod_pass: None,
@@ -698,11 +702,12 @@ impl Renderer {
             if !loaded.is_some_and(|m| Rc::ptr_eq(m, cells)) {
                 queue.write_buffer(&self.wide, WIDE_HEAD as u64, bytemuck::cast_slice(cells));
                 if let Some(tiles) = &map.sources {
-                    let sources: Vec<u16> = cells
-                        .iter()
-                        .map(|&word| tiles[(word & 1023) as usize])
-                        .collect();
-                    queue.write_buffer(&self.mod_tiles, 0, bytemuck::cast_slice(&sources));
+                    queue.write_buffer(&self.mod_tiles, 0, bytemuck::cast_slice(cells));
+                    queue.write_buffer(
+                        &self.mod_tiles,
+                        (4 * PADDED * ROWS) as u64,
+                        bytemuck::cast_slice(tiles),
+                    );
                 }
                 self.loaded_map = Some(cells.clone())
             }
@@ -1136,7 +1141,7 @@ mod tests {
             let cells = game
                 .at_once(|g| {
                     g.load_map(id)?;
-                    g.draw_tiles()?;
+                    g.draw_tiles(None)?;
                     let bg = g.get(Field::Backdrop(0));
                     video::colors(&mut g.devices, 0, &bg.to_le_bytes());
                     for i in 1..=g.get(Field::ColorCount(0)) {
@@ -1289,8 +1294,8 @@ mod tests {
             params: [[0.; 4]; 32],
         };
         effect.params[0][0] = 1.;
-        let mut sources = vec![0; 1024];
-        sources[7] = 42;
+        let mut sources = vec![TileSources::EMPTY; 1024];
+        sources[7].top = 42;
         let mut cells = vec![0; PADDED * ROWS * 2];
         // Pixel (32,0) lands on the second layer at map pixel (52,11).
         cells[crate::assets::levels::LAYER + (crate::assets::levels::BORDER + 6) * ROWS + 1] =
@@ -1356,8 +1361,11 @@ mod tests {
         picture.colors[129] = 31;
         picture.colors[145] = 31 << 5;
         picture.colors[2] = 31 << 10;
-        let mut sources = vec![0; 1024];
-        sources[1] = 0x171f;
+        let mut sources = vec![TileSources::EMPTY; 1024];
+        sources[1] = TileSources {
+            top: 0x171f,
+            pixels: [0x171f; 64],
+        };
         let mut cells = vec![0; 2 * PADDED * ROWS];
         cells[..PADDED * ROWS].fill(1);
         let mut params = [[0.; 4]; 32];
@@ -1430,6 +1438,151 @@ mod tests {
             .params[1][1] = 0.;
         let disabled = render(&picture);
         assert!(disabled[pixel(72, 36)] + 30 < visible[pixel(72, 36)]);
+    }
+    #[test]
+    fn reflections_follow_flipped_tiles() {
+        use crate::assets::levels::BORDER;
+        use crate::{devices::picture::Map, scripts::effects::Snapshot};
+        const ROAD: u16 = 0x171f;
+        const WALL: u16 = 0x4005;
+        let mut r = Renderer::new(None, "sharp").unwrap();
+        let mut picture = Picture::default();
+        for row in picture.rows.iter_mut() {
+            row.brightness = 15;
+            row.mode = 9;
+            row.main_layers = 1;
+            row.tiles[0] = 1;
+            row.maps = [4, 0, 8, 0];
+        }
+        let mut memory = vec![0; SHEET_BYTES];
+        for cell in memory[2048..4096].chunks_exact_mut(2) {
+            cell[0] = 1;
+        }
+        picture.memory = memory.into();
+        // Tile 1 is road. Tile 2 has a corner of road, a wall and a hole.
+        // Tile 3 is a wall with a different color on each of its last three rows.
+        let corner = |x: usize, y: usize| x + 2 * y < 6;
+        let mut atlas = vec![0; ATLAS];
+        let mut sources = vec![TileSources::EMPTY; 1024];
+        atlas[257 * 64..258 * 64].fill(1);
+        sources[1] = TileSources {
+            top: ROAD,
+            pixels: [ROAD; 64],
+        };
+        sources[2].top = WALL;
+        sources[3] = TileSources {
+            top: WALL,
+            pixels: [WALL; 64],
+        };
+        for i in 0..63 {
+            let road = corner(i % 8, i / 8);
+            atlas[258 * 64 + i] = if road { 1 } else { 2 };
+            sources[2].pixels[i] = if road { ROAD } else { WALL };
+        }
+        for (row, color) in [
+            (0, 6),
+            (1, 6),
+            (2, 6),
+            (3, 6),
+            (4, 6),
+            (5, 5),
+            (6, 4),
+            (7, 3),
+        ] {
+            let at = 259 * 64 + 8 * row;
+            atlas[at..at + 8].fill(color);
+        }
+        picture.atlas = atlas.into();
+        picture.colors[1] = 31;
+        picture.colors[2] = 31 << 5;
+        picture.colors[3] = 31;
+        picture.colors[4] = 31 << 5;
+        picture.colors[5] = 31 << 10;
+        let mut cells = vec![0; 2 * PADDED * ROWS];
+        cells[..PADDED * ROWS].fill(1);
+        for flips in 0..4 {
+            cells[(BORDER + 4 + flips) * ROWS + 12] = 2 | (flips as u16) << 14;
+        }
+        for column in 0..32 {
+            cells[(BORDER + column) * ROWS + 20] = 3;
+        }
+        let effect = |source: &str| {
+            let mut params = [[0.; 4]; 32];
+            params[0] = [1., 0., 0., 1.];
+            params[1][1] = 1.;
+            Some(Snapshot {
+                art: Rc::new(Art {
+                    name: "flips".into(),
+                    source: source.into(),
+                    size: (1, 1),
+                    rgba: vec![0; 4],
+                }),
+                frame: 1,
+                params,
+            })
+        };
+        // Screen row 0 is the top of map row 10.
+        picture.map = Some(Map {
+            scene_id: 0xab,
+            map_id: 0x5d,
+            camera: [0, 79],
+            cells: cells.into(),
+            sources: Some(sources.into()),
+            covered: false,
+            sprites: vec![],
+            actors: vec![],
+            effect: effect(
+                "fn shade(p: vec2i, world: vec2f, color: vec3f) -> vec3f {
+                    let road = map_pixel_tile(world, 1u) == 0x171fu;
+                    let flips = map_pixel_source(world, 1u) >> 14u;
+                    return vec3f(f32(road), world_color(vec2f(p)).r, f32(flips) / 3.0);
+                }",
+            ),
+        });
+        let mut render = |p: &Picture| {
+            r.present(p, 1, (0, 0)).unwrap();
+            assert!(r.mod_active);
+            r.capture(1).unwrap().2
+        };
+        // The center of each pixel, which the display scales by four.
+        let pixel = |shot: &[u8], x: usize, y: usize| {
+            let at = 3 * ((4 * y + 2) * 4 * WIDTH + 4 * x + 2);
+            [shot[at], shot[at + 1], shot[at + 2]]
+        };
+        let shot = render(&picture);
+        for flips in 0..4 {
+            for (x, y) in (0..64).map(|i| (i % 8, i / 8)) {
+                let from = |v: usize, flip: usize| if flip != 0 { 7 - v } else { v };
+                let (sx, sy) = (from(x, flips & 1), from(y, flips & 2));
+                let (road, turned) = match (sx, sy) {
+                    (7, 7) => (false, 0),
+                    _ if corner(sx, sy) => (true, flips),
+                    // The wall graphic was itself mirrored in the combined tile.
+                    _ => (false, flips ^ 1),
+                };
+                let on = if road { 255 } else { 0 };
+                assert_eq!(
+                    pixel(&shot, 32 + 8 * flips + x, 16 + y),
+                    [on, on, 85 * turned as u8],
+                    "flips {flips}, pixel {x},{y}"
+                );
+            }
+        }
+        // Rows of the wall appear on the road below it in reverse, none skipped.
+        picture.colors[1] = 0;
+        picture.map.as_mut().unwrap().effect =
+            effect(include_str!("../../tests/mods/nightfall/street.wgsl"));
+        let shot = render(&picture);
+        for x in 16..240 {
+            for channel in 0..3 {
+                let color = pixel(&shot, x, 88 + channel);
+                let others = (0..3).filter(|&c| c != channel);
+                assert!(
+                    others.into_iter().all(|c| color[channel] > color[c]),
+                    "column {x}, row {channel}: {color:?}"
+                );
+            }
+        }
     }
     #[test]
     fn effects_compile_and_draw() {
