@@ -272,6 +272,7 @@ impl Canvas {
     fn keys(&mut self, window: &Window, doc: &mut Document) -> bool {
         let hit = |k| window.is_key_pressed(k, KeyRepeat::No);
         let ctrl = window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
+        let enter = hit(Key::Enter) || hit(Key::NumPadEnter);
         if let Some(mut word) = self.picker {
             let press = |k| window.is_key_pressed(k, KeyRepeat::Yes) as u16;
             let step = press(Key::Right)
@@ -281,11 +282,15 @@ impl Canvas {
             word = (word & !1023) | (word.wrapping_add(step) & 1023);
             let delta = press(Key::RightBracket) + 7 * press(Key::LeftBracket);
             self.picker = Some((word.wrapping_add(delta << 10)) & 0x1fff);
-            if hit(Key::Enter) {
-                self.choose_tile(self.picker.unwrap());
-            } else if hit(Key::Escape) || hit(Key::T) || hit(Key::F8) {
+            if hit(Key::Escape) || hit(Key::T) || hit(Key::F8) {
                 self.picker = None;
+            } else if enter {
+                self.choose_tile(self.picker.unwrap());
             }
+            return false;
+        }
+        if self.confirm && (hit(Key::Escape) || hit(Key::C)) {
+            self.confirm = false;
             return false;
         }
         if hit(Key::Escape) || hit(Key::F8) {
@@ -295,16 +300,13 @@ impl Canvas {
             self.confirm = true;
             return false;
         }
-        if self.confirm {
-            if hit(Key::D) {
-                return true;
-            }
-            if hit(Key::C) {
-                self.confirm = false
-            }
+        if self.confirm && hit(Key::D) {
+            return true;
         }
-        if ctrl && hit(Key::S) {
+        let save_and_leave = self.confirm && enter;
+        if save_and_leave || (ctrl && hit(Key::S)) {
             self.note = match doc.save(&self.map) {
+                Ok(()) if save_and_leave => return true,
                 Ok(()) => {
                     self.confirm = false;
                     format!("Saved {:02X}.patch", doc.id)
@@ -505,9 +507,9 @@ impl Canvas {
             )
         }
         let status = if self.picker.is_some() {
-            "Tileset    Click to pick    Arrows and Enter select    [ ] palette    T back"
+            "Tileset    Click to pick    Arrows and Enter select    [ ] palette    Esc back"
         } else if self.confirm {
-            "Unsaved changes.  Ctrl S save    D discard    C cancel"
+            "Unsaved. Enter save and exit    D discard    Esc cancel"
         } else {
             &self.note
         };

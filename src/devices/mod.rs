@@ -2,6 +2,7 @@
 //! takes a known time, so that it runs at the speed of the original.
 pub(crate) mod audio;
 pub(crate) mod line_effects;
+pub(crate) mod music;
 pub(crate) mod picture;
 pub(crate) mod settings;
 pub(crate) mod video;
@@ -119,6 +120,7 @@ pub struct Devices {
     pub clock: Clock,
     pub video: Video,
     sound: Spc,
+    pub(crate) music: music::Music,
     rom: std::sync::Arc<crate::assets::Catalog>,
     save: Box<[u8]>,
     pub(crate) memory: State,
@@ -146,6 +148,7 @@ impl Devices {
             },
             video: Video::default(),
             sound,
+            music: Default::default(),
             rom,
             save: save
                 .map_or_else(|| vec![0; crate::state::save::SIZE], |data| data.to_vec())
@@ -297,8 +300,9 @@ impl Devices {
     pub fn picture(&self) -> &Picture {
         self.video.picture()
     }
-    pub fn sound(&self) -> &Spc {
-        &self.sound
+    pub fn mixed_audio(&mut self) -> &meru_interface::AudioBuffer {
+        self.music.mix(&mut self.sound.dsp.audio_buffer.samples);
+        self.sound.audio_buffer()
     }
     pub fn sound_mut(&mut self) -> &mut Spc {
         &mut self.sound

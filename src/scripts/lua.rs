@@ -16,7 +16,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -44,6 +44,7 @@ const TEXTS: [(u8, usize); 3] = [(0xc7, 5), (0x99, 0), (0xd6, 0)];
 const NEW_TEXT: u16 = 0x4000;
 
 struct Script {
+    path: PathBuf,
     name: String,
     body: Function,
     arguments: usize,
@@ -68,6 +69,7 @@ pub struct Scripts {
     /// Conversations added by mods: the script that replies, and the original
     /// conversation that lends its portrait and music.
     conversations: HashMap<u16, u16>,
+    pub(crate) scene_music: HashMap<u16, PathBuf>,
 }
 
 /// A variable of the engine that scripts can use as game.<name>.
@@ -155,6 +157,7 @@ pub enum Request {
     Get(Variable),
     Set(Variable, u16),
     Finish(Option<u16>),
+    Music(Option<PathBuf>),
 }
 
 fn word(v: &Value) -> Result<u16> {
@@ -173,6 +176,19 @@ fn plain(s: &[u8]) -> Result<Vec<u8>> {
     }
     Ok(s.to_vec())
 }
+// A script may name a music file next to itself, never a path elsewhere.
+fn music_path(script: &Path, filename: &str) -> Result<PathBuf> {
+    let path = Path::new(filename);
+    if path.file_name() != Some(path.as_os_str()) || filename.contains(['/', '\\', ':']) {
+        return Err("music must be a filename next to the Lua script".into());
+    }
+    let file = script.with_file_name(filename);
+    if file.is_symlink() || !file.is_file() {
+        return Err(format!("{}: expected a regular music file", file.display()));
+    }
+    Ok(file)
+}
+
 fn id_of(stem: &str) -> Option<u16> {
     let (_, id) = stem.rsplit_once('_')?;
     (3..=4)
@@ -248,8 +264,21 @@ impl Scripts {
             found.push((id, stem, path));
         }
         lua.load("seal()").exec().map_err(|e| e.to_string())?;
+        let mut scene_music = HashMap::new();
         for path in plain {
-            run(&path)?;
+            lua.scope(|scope| {
+                let register = scope.create_function_mut(|_, (scene, file): (u16, String)| {
+                    let file = music_path(&path, &file).map_err(mlua::Error::runtime)?;
+                    // Validate before committing a reload, without retaining open files.
+                    crate::devices::music::Player::open(&file).map_err(mlua::Error::runtime)?;
+                    scene_music.insert(scene, file);
+                    Ok(())
+                })?;
+                globals.raw_set("register_scene_music", register)?;
+                run(&path).map_err(mlua::Error::runtime)?;
+                globals.raw_set("register_scene_music", Value::Nil)
+            })
+            .map_err(|e| e.to_string())?;
         }
         let mut scripts = HashMap::new();
         for (id, name, path) in found {
@@ -263,6 +292,7 @@ impl Scripts {
             scripts.insert(
                 id,
                 Script {
+                    path,
                     name,
                     body,
                     arguments,
@@ -301,6 +331,7 @@ impl Scripts {
             added,
             changed,
             conversations,
+            scene_music,
             tasks: [const { None }; TASKS],
             steps: Rc::default(),
             pure,
@@ -396,7 +427,12 @@ impl Scripts {
                 let value = optional(output.front()).map_err(|e| format!("{name}: result: {e}"))?;
                 break Request::Finish(value);
             }
-            match request(output.into_iter().collect(), &mut self.text, &self.added) {
+            match request(
+                output.into_iter().collect(),
+                &mut self.text,
+                &self.added,
+                &self.scripts[&id].path,
+            ) {
                 Ok(request) => break request,
                 // The runtime raises it where the script made the request.
                 Err(problem) => {
@@ -460,6 +496,7 @@ fn request(
     mut values: Vec<Value>,
     text: &mut Option<Vec<u8>>,
     added: &HashMap<u16, Vec<u8>>,
+    script: &Path,
 ) -> Result<Request> {
     if values.is_empty() {
         return Err("coroutine.yield is reserved for the engine".into());
@@ -467,6 +504,16 @@ fn request(
     let code = word(&values.remove(0))?;
     if code == 7 {
         return optional(values.first()).map(Request::Finish);
+    }
+    if code == 8 {
+        return match values.as_slice() {
+            [] => Ok(Request::Music(None)),
+            [Value::String(file)] => Ok(Request::Music(Some(music_path(
+                script,
+                &file.to_string_lossy(),
+            )?))),
+            _ => Err("expected a music filename".into()),
+        };
     }
     let first = values.first().ok_or("incomplete request")?;
     if let (3..=6, Value::String(name)) = (code, first) {
@@ -565,6 +612,17 @@ impl Game<'_> {
                 }
                 Request::Get(field) => input.push(field.read(self)),
                 Request::Set(field, v) => field.write(self, v),
+                Request::Music(file) => {
+                    if let Some(path) = file {
+                        if self.get(Field::MusicSetting(0)) & 2 != 0 {
+                            let track = self.get(Field::ActiveTrack(0));
+                            self.play_file(&path, track)?;
+                        }
+                    } else {
+                        self.devices.music.player = None;
+                        self.play_music(0)?;
+                    }
+                }
                 Request::Finish(value) => {
                     self.lua()?.stop(task);
                     if let Some(v) = value {
@@ -595,6 +653,39 @@ impl Game<'_> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn lua_music_uses_the_behavior_directory() {
+        let dir = std::env::temp_dir().join(format!("shadowjog-{}-music", std::process::id()));
+        let nested = dir.join("room");
+        fs::create_dir_all(&nested).unwrap();
+        fs::copy("mods/morgue/cold_storage.spc", nested.join("test.spc")).unwrap();
+        fs::write(
+            nested.join("music_1000.lua"),
+            r#"
+            return function()
+                assert(not pcall(play_music, "../test.spc"))
+                play_music("test.spc")
+                sleep(1)
+                stop_music()
+            end
+        "#,
+        )
+        .unwrap();
+        let mut g = crate::play::controls::tests::club();
+        g.mods = Some(dir.clone());
+        g.clear_tasks();
+        g.scripts = Some(g.load_scripts().unwrap());
+        g.set(Field::MusicSetting(0), 3);
+        let task = g.spawn_script(0x1000, None).unwrap();
+        g.set(Field::Current(0), task);
+        g.tasks().unwrap();
+        assert!(g.devices.music.playing);
+        g.tasks().unwrap();
+        assert!(!g.devices.music.playing);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     #[ignore = "needs ROM assets"]

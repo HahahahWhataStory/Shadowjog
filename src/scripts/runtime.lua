@@ -7,7 +7,7 @@ local function answer(value, problem)
   return value
 end
 local function yield(...) return answer(suspend(...)) end
-local SERVICE, CHILD, READ8, READ16, WRITE8, WRITE16, FINISH = 1, 2, 3, 4, 5, 6, 7
+local SERVICE, CHILD, READ8, READ16, WRITE8, WRITE16, FINISH, MUSIC = 1, 2, 3, 4, 5, 6, 7, 8
 
 -- 16-bit arithmetic, as on the original.
 function u8(v) return v & 0xFF end
@@ -73,6 +73,13 @@ end
 
 function script_call(id)
   return function(...) return (yield(CHILD, id, ...)) end
+end
+function play_music(filename)
+  if type(filename) ~= "string" then error("play_music needs a filename", 2) end
+  yield(MUSIC, filename)
+end
+function stop_music()
+  yield(MUSIC)
 end
 function finish(value)
   yield(FINISH, value)

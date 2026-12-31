@@ -915,6 +915,7 @@ impl Studio {
         pos: Option<XY>,
     ) -> Result<Option<u16>> {
         let hit = |k| w.is_key_pressed(k, KeyRepeat::No);
+        let enter = hit(Key::Enter) || hit(Key::NumPadEnter);
         let ctrl = w.is_key_down(Key::LeftCtrl) || w.is_key_down(Key::RightCtrl);
         let mouse = pos.filter(|&[x, y]| (0..W as i32).contains(&x) && (0..H as i32).contains(&y));
         if let Some(picker) = &mut self.picker {
@@ -952,7 +953,7 @@ impl Studio {
                 picker.row = picker.row / 22 * 22 + ((y - 8) / 25) as usize;
                 true
             } else {
-                hit(Key::Enter)
+                enter
             };
             if choose && let Some((value, _)) = picker.matches().get(picker.row) {
                 let value = value.clone();
@@ -971,7 +972,7 @@ impl Studio {
                 input.pop();
             }
             input.extend(typed.chars().take(100 - input.len()));
-            if hit(Key::Enter) {
+            if enter {
                 let value = input.clone();
                 self.input = None;
                 self.commit(&value)?;
@@ -1089,7 +1090,7 @@ impl Studio {
                 self.pick(g, None)?;
                 return Ok(None);
             }
-            if hit(Key::Enter) && self.field < fields.len() {
+            if enter && self.field < fields.len() {
                 self.input = Some(
                     if w.is_key_down(Key::LeftShift) || w.is_key_down(Key::RightShift) {
                         fields[self.field].1.clone()

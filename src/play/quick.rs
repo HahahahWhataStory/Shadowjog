@@ -126,7 +126,7 @@ impl Game<'_> {
                     input = vec![variable.read(self)];
                     continue;
                 }
-                Request::Set(..) => {
+                Request::Set(..) | Request::Music(..) => {
                     input = vec![];
                     continue;
                 }

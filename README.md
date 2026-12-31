@@ -145,6 +145,17 @@ Each running script is a coroutine. Use `wait(EXAMINE | TALK)` to offer actions,
 
 For a portrait conversation, see [the registration and reply script](tests/mods/conversation/contact_5000.lua) and [the Matchbox that calls it](tests/mods/conversation/matchbox_126.lua). Try them with `--mods=tests/mods/conversation` in place of the workshop mod option. The reply receives `self` and a topic. Topic `0xFF` is the greeting, `0xFE` is Talk, and Ask about passes a keyword ID. See [the scripting reference](src/extract/api/README.md) for more examples.
 
+### Play custom music
+
+Put a plain Lua file and its music in the same folder. This example replaces the music in both playable morgue scenes.
+
+```lua
+register_scene_music(SCENE.morgue_003, "cold_storage.spc")
+register_scene_music(SCENE.morgue_012, "cold_storage.spc")
+```
+
+A running behavior can also call `play_music("alarm.ogg")` and `stop_music()`. Use a filename next to the behavior script. Recordings loop automatically. SPC files follow their own programs. See the [music API](src/extract/api/README.md#music) for supported formats and an example. To edit the included score or instruments, change [the generator](tools/cold_storage.py) and run `python3 tools/cold_storage.py`.
+
 ## Tile editor
 
 Press **F8** while Jake can move. To copy a floor pattern, press **3**, right-drag a rectangle over the source, then left-click to stamp it. Press **Ctrl+S** and **F8** to see the result in play. Tile edits change the picture. Use the world editor to change where Jake can walk.
@@ -159,7 +170,7 @@ Press **F8** while Jake can move. To copy a floor pattern, press **3**, right-dr
 | Delete, R | Select the eraser, or restore the cell under the cursor to its base tile. |
 | Arrows, wheel, Home, G | Pan, zoom, fit the map, toggle the grid. |
 | Ctrl+Z / Ctrl+Y | Undo or redo a tile edit. |
-| Ctrl+S, Esc or F8 | Save the patch, then return. At the unsaved-changes prompt, D discards and C continues editing. |
+| Ctrl+S, Esc or F8 | Save the patch, then return. At the unsaved-changes prompt, Enter saves and exits, Esc or C continues editing, and D discards. |
 
 ## World editor
 
@@ -227,5 +238,5 @@ To follow the game from the start, read `Game::power_on` in `src/main.rs`, then 
 
 **Scripts.** People, doors, items and spells are Lua coroutines in `assets/scripts`. A script calls a service, for example `message(...)`. The coroutine stops, `src/scripts/dispatch.rs` finds the Rust code, and the script goes on when the answer is there.
 
-**Sound.** Music and effects are programs and samples for the original sound chip. The `super-sabicom` crate emulates that chip. The game sends it commands in `src/play/sound.rs`.
+**Sound.** Music and effects are programs and samples for the original sound chip. The `super-sabicom` crate emulates that chip. The game sends it commands in `src/play/sound.rs`. Lua music uses a separate SPC or a streaming Symphonia decoder and mixes with game effects in `src/devices/music.rs`.
 

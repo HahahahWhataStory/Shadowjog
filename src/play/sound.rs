@@ -5,6 +5,10 @@ use crate::Result;
 use crate::assets::Asset;
 use crate::state::{Byte, Field, Ref};
 
+// Original track IDs are bytes. Keep the underlying ID for scenes that
+// inherit the previous music. Combat and conversations save the whole word.
+const FILE_TRACK: u16 = 0x100;
+
 impl Game<'_> {
     pub fn wait_port(&mut self, port: u8, expected: u8) -> Result {
         let start = self.devices.now();
@@ -50,6 +54,7 @@ impl Game<'_> {
         self.command(13, 0x2020)
     }
     pub fn command(&mut self, id: u8, arg: u16) -> Result {
+        self.devices.music.command(id, arg);
         self.busy(130)?;
         self.wait_port(0, self.token)?;
         self.devices.send_port(2, arg as u8);
@@ -178,14 +183,30 @@ impl Game<'_> {
     pub(crate) fn sound_programs(&mut self, set: usize) -> Result {
         self.driver(|g| g.sound_bank(set))
     }
+    pub(crate) fn play_file(&mut self, path: &std::path::Path, base: u16) -> Result {
+        let player = crate::devices::music::Player::open(path)?;
+        self.devices.music.player = Some(player);
+        self.mark(&format!("Music {}", path.display()));
+        self.play_music(FILE_TRACK | (base & 0xff))
+    }
+
     /// Load a track and start it. Zero only stops the old one.
     pub(crate) fn play_music(&mut self, track: u16) -> Result {
+        let file = track & 0xff00 == FILE_TRACK;
+        let external = file && self.devices.music.player.is_some();
+        let track = if file && !external {
+            track & 0xff
+        } else {
+            track
+        };
         self.set(Field::ActiveTrack(0), track);
         self.driver(|g| {
-            g.request(track as u8, 0x100)?;
+            g.request(if external { 0 } else { track as u8 }, 0x100)?;
             g.command(13, 0x2020)?;
             g.command(2, 0x7f7f)
-        })
+        })?;
+        self.devices.music.playing = external;
+        Ok(())
     }
     pub(crate) fn stop_music(&mut self) -> Result {
         self.set(Field::ActiveTrack(0), 0xffff);
@@ -246,5 +267,39 @@ impl Game<'_> {
             self.command(id, value)?
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn morgue_music_follows_scene_and_settings() {
+        let mut g = crate::test_game(usize::MAX);
+        g.mods = Some("mods/morgue".into());
+        g.scripts = Some(g.load_scripts().unwrap());
+        g.devices.enable_fast_assets();
+        g.devices.frame_events(false, true);
+        g.boot_spc().unwrap();
+        g.restore_settings().unwrap();
+        g.begin(crate::story::title::Choice::New).unwrap();
+        assert!(g.devices.music.playing);
+        let old = g.get(Field::ActiveTrack(0));
+        // Combat and conversations save and restore the active track.
+        g.play_music(6).unwrap();
+        assert!(!g.devices.music.playing);
+        g.play_music(old).unwrap();
+        assert!(g.devices.music.playing);
+        g.load_scene(5).unwrap();
+        assert!(g.devices.music.player.is_none());
+        assert!(g.get(Field::ActiveTrack(0)) < FILE_TRACK);
+        g.load_scene(0x12).unwrap();
+        assert!(g.devices.music.playing);
+        g.set(Field::MusicSetting(0), 1);
+        g.load_scene(3).unwrap();
+        assert!(g.devices.music.player.is_none());
+        assert_eq!(g.get(Field::ActiveTrack(0)), 0);
     }
 }

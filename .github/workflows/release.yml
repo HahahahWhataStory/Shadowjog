@@ -32,6 +32,8 @@ jobs:
         run: |
           New-Item -ItemType Directory shadowjog
           Copy-Item target/release/shadowjog.exe, README.md, LICENSE shadowjog
+          New-Item -ItemType Directory -Force shadowjog/mods/morgue
+          Copy-Item mods/morgue/music.lua, mods/morgue/cold_storage.spc shadowjog/mods/morgue/
           Compress-Archive shadowjog "shadowjog-$env:GITHUB_REF_NAME-windows-x64.zip"
       - name: Test and build Linux
         if: runner.os == 'Linux'
@@ -39,7 +41,8 @@ jobs:
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |
-          mkdir shadowjog
+          mkdir -p shadowjog/mods/morgue
+          cp mods/morgue/music.lua mods/morgue/cold_storage.spc shadowjog/mods/morgue/
           cp target/release/shadowjog README.md LICENSE .github/play.sh shadowjog/
           chmod +x shadowjog/play.sh shadowjog/shadowjog
           tar -czf "shadowjog-${GITHUB_REF_NAME}-linux-x64.tar.gz" shadowjog
@@ -58,7 +61,8 @@ jobs:
       - name: Package macOS
         if: runner.os == 'macOS'
         run: |
-          mkdir shadowjog
+          mkdir -p shadowjog/mods/morgue
+          cp mods/morgue/music.lua mods/morgue/cold_storage.spc shadowjog/mods/morgue/
           lipo -create target/release/shadowjog target/x86_64-apple-darwin/release/shadowjog -output shadowjog/shadowjog
           lipo shadowjog/shadowjog -verify_arch arm64
           lipo shadowjog/shadowjog -verify_arch x86_64

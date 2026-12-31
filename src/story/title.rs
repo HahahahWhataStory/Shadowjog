@@ -284,6 +284,7 @@ impl Game<'_> {
         let mut s = self.menu_settings();
         let mut disabled = [false; 5];
         let result = 'menu: loop {
+            self.host.game_menu = page != Page::Main;
             disabled.fill(false);
             let labels = match page {
                 Page::Main => [Asset::TitleNew, Asset::TitleLoad, Asset::TitleOptions]
@@ -316,6 +317,10 @@ impl Game<'_> {
                     break 'menu Choice::Demo;
                 }
                 let keys = self.host.pressed;
+                if page != Page::Main && keys & 0x2000 != 0 {
+                    row = labels.len() - 1; // Back is the last row on both submenus.
+                    break;
+                }
                 if keys & 0x8000 != 0 && self.host.mouse.pressed == Some(0) {
                     let Some([x, y]) = self.host.mouse.position else {
                         continue;
@@ -363,6 +368,7 @@ impl Game<'_> {
             }
             row = 0;
         };
+        self.host.game_menu = false;
         if result != Choice::Demo {
             for i in 0..32 {
                 if i % 4 == 2 {

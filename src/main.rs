@@ -181,6 +181,7 @@ impl Game<'_> {
         (self.instant, self.debug.open, self.bold) = (false, false, false);
         self.beside.clear();
         self.host.title_menu = false;
+        self.host.game_menu = false;
         self.host.powered = self.host.frame;
         Ok(())
     }

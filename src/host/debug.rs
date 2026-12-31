@@ -708,7 +708,7 @@ impl Game<'_> {
         TEXT.set(self, length, 0);
         self.print()
     }
-    /// Choose a row. Left, right, L and R turn pages. None after Select or F2.
+    /// Choose a row. Left, right, L and R turn pages. Esc or Select goes back. F2 closes all pages.
     fn pick(&mut self, title: &str, rows: &[String], start: usize) -> Result<Option<usize>> {
         let window = self.debug.window;
         let mut row = start.min(rows.len().saturating_sub(1));
@@ -728,6 +728,7 @@ impl Game<'_> {
                 } else {
                     self.write(0, 0, title)?
                 }
+                self.write(0, 1, "Enter confirm    Esc back")?;
                 for (i, line) in rows.iter().skip(page * ROWS).take(ROWS).enumerate() {
                     self.write(1, i as u16 + 2, line)?
                 }
@@ -784,7 +785,7 @@ impl Game<'_> {
         self.write(0, 0, title)?;
         self.write(0, 7, "Up, down: change")?;
         self.write(0, 8, "Left, right: next digit")?;
-        self.write(0, 9, "Start: use   Select: back")?;
+        self.write(0, 9, "Enter confirm    Esc back")?;
         // Only what changes is drawn again, to keep up with quick presses.
         let mut shown = [None; 4];
         loop {

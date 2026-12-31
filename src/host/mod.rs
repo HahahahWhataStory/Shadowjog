@@ -54,7 +54,7 @@ pub const MENUS: [(Key, &str, u16); 4] = [
 ];
 /// Frames for which a press of the debug or reload key waits for the game to look.
 const PATIENCE: usize = 15;
-const TITLE: &str = "Shadowjog  |  F1: Port Options   Alt+Enter: fullscreen   F2: debug   F3: shaders   F5: reload scripts   F8: map editor   Tab: fast   Esc: exit";
+const TITLE: &str = "Shadowjog  |  F1: Port Options   Alt+Enter: fullscreen   F2: debug   F3: shaders   F5: reload scripts   F8: map editor   Tab: fast   Esc: back / exit";
 
 /// Let the window have as many pixels as it covers. Otherwise Windows stretches
 /// the picture afterwards.
@@ -900,7 +900,14 @@ impl Host {
         }
         let rows = self.menu_rows(page);
         let count = rows.len().max(1);
-        let target = if edge & 0x400 != 0 {
+        let confirm = edge & 0xd0c0 != 0;
+        if confirm && (page == Page::Report || rows.is_empty()) {
+            self.back();
+            return;
+        }
+        let target = if confirm {
+            row
+        } else if edge & 0x400 != 0 {
             (row + 1) % count
         } else if edge & 0x800 != 0 {
             (row + count - 1) % count
@@ -920,7 +927,7 @@ impl Host {
                 | (Page::BugFixes, 0..FIXES)
                 | (Page::Keyboard, 0)
         );
-        if row >= rows.len() || (edge & 0xd0c0 == 0 && !(sideways && edge & 0x300 != 0)) {
+        if row >= rows.len() || !(confirm || sideways && edge & 0x300 != 0) {
             return;
         }
         if let Some(menu) = &mut self.menu {
@@ -928,7 +935,7 @@ impl Host {
         }
         let result = if page == Page::Keyboard && row == 0 {
             // Left goes back, anything else forward.
-            self.switch_layout(edge & 0x200 == 0)
+            self.switch_layout(confirm || edge & 0x200 == 0)
         } else {
             self.choose(page, row, &rows[row].0)
         };
@@ -1057,7 +1064,6 @@ impl Host {
     fn bind(&mut self, key: Option<Key>, pad_edge: u16, escape: bool) {
         let Some(menu) = &mut self.menu else { return };
         if escape {
-            self.escape_held = true;
             self.binding = None;
             return;
         }
@@ -1092,19 +1098,14 @@ impl Host {
         let (menu, font) = (self.menu.as_ref()?, self.font.as_ref()?);
         let rows = self.menu_rows(menu.page);
         let help = match (menu.page, rows.is_empty()) {
-            (Page::Report, _) => "Confirm to go on",
-            (_, true) => "Shaders need a graphics card.",
+            (Page::Report, _) => "Enter continue    Esc back",
+            (_, true) => "GPU required    Enter or Esc back",
             (Page::Keyboard, _) if self.binding.is_some() => "Press a key    Esc cancel",
             (Page::Gamepad, _) if self.binding.is_some() => "Press pad button   Esc cancel",
             (Page::Mouse, _) if self.binding.is_some() => "Click a button   Esc cancel",
-            (Page::Keyboard, _) if menu.row == 0 => "Left/Right switch    Esc back",
-            (Page::Settings, _) => "Up/Down move    Confirm use",
-            (Page::Enhancements, _) if menu.row < 3 => "Left/Right toggle    Esc back",
-            (Page::BugFixes, _) if menu.row < FIXES => "Left/Right toggle    Esc back",
-            (Page::Enhancements | Page::BugFixes, _) => "Confirm to go back",
-            (Page::Keyboard | Page::Gamepad | Page::Mouse, _) => "Confirm to bind    Esc back",
-            (Page::Shaders, _) => "Confirm to use    Esc back",
-            (Page::Exit, _) => "Unsaved progress is lost.",
+            (Page::Keyboard, _) if menu.row == 0 => "Left/Right or Enter    Esc back",
+            (Page::Exit, _) => "Unsaved progress is lost. Esc back",
+            _ => "Enter confirm    Esc back",
         };
         let note = if menu.note.is_empty() {
             help
@@ -1223,7 +1224,7 @@ impl Host {
                 down |= self.mouse.poll(
                     w,
                     wide,
-                    self.title_menu || self.menu.is_some(),
+                    self.title_menu || self.game_menu || self.menu.is_some(),
                     &self.settings.bindings,
                 );
                 let directions = down & 0xf00;
@@ -1288,10 +1289,22 @@ impl Host {
         {
             eprintln!("{e}");
         }
+        self.route_buttons(down, escape, key, pad_edge)
+    }
+
+    fn route_buttons(
+        &mut self,
+        down: u16,
+        escape: bool,
+        key: Option<Key>,
+        pad_edge: u16,
+    ) -> Result<u16> {
         let edge = down & !self.down;
         self.down = down;
+        let back = escape && !self.escape_held;
+        self.escape_held = escape;
         if self.binding.is_some() {
-            self.bind(key, pad_edge, escape);
+            self.bind(key, pad_edge, back);
             self.kept = down;
             if self.binding.is_none() {
                 // A just-assigned button can now mean something different.
@@ -1300,16 +1313,20 @@ impl Host {
             return Ok(0);
         }
         let was_open = self.menu.is_some();
-        // Escape goes back in a menu, and has to be let go before it opens one.
-        if escape && !self.escape_held {
+        // Only the topmost menu gets Escape. Consume other presses on this
+        // frame so Enter cannot activate a row on the page we return to.
+        if back {
+            self.kept = down;
             if was_open {
-                self.back()
+                self.back();
+            } else if self.game_menu {
+                // Debug and the game's lists take Select as Back.
+                return Ok(0x2000);
             } else {
-                self.open_menu(Page::Exit)
+                self.open_menu(Page::Exit);
             }
-            self.escape_held = true
+            return Ok(0);
         }
-        self.escape_held &= escape;
         if edge & DEBUG != 0 {
             self.menu = None;
             self.debug_pressed = Some(self.frame)
@@ -1363,7 +1380,7 @@ impl Host {
             .window
             .as_ref()
             .is_some_and(|w| w.is_key_down(Key::Tab));
-        let sound = hw.sound().audio_buffer();
+        let sound = hw.mixed_audio();
         if let Some(out) = &mut self.output
             && !fast
         {
@@ -1580,6 +1597,52 @@ mod tests {
         h.choose(Page::Keyboard, 13, "").unwrap();
         assert!(h.menu.as_ref().is_some_and(|m| m.row == 8));
     }
+    #[test]
+    fn escape_only_backs_out_of_the_top_menu() {
+        let mut h = Host::new(true, true, 100).unwrap();
+        h.game_menu = true; // Debug underneath Port Options.
+        h.open_menu(Page::Keyboard);
+        h.menu.as_mut().unwrap().row = 1;
+        let press = |h: &mut Host, enter, esc| {
+            let down =
+                h.menu_keys
+                    .buttons(&h.settings.bindings, true, |k| enter && k == Key::Enter, 0);
+            h.route_buttons(down, esc, None, 0).unwrap()
+        };
+        assert_eq!(press(&mut h, true, false), 0);
+        assert!(h.binding.is_some());
+        press(&mut h, false, true);
+        assert!(h.binding.is_none());
+        press(&mut h, false, true);
+        assert!(h.menu.as_ref().unwrap().page == Page::Keyboard);
+        press(&mut h, false, false);
+        press(&mut h, true, true);
+        let menu = h.menu.as_ref().unwrap();
+        assert!(menu.page == Page::Settings && menu.row == 8);
+        press(&mut h, false, false);
+        assert_eq!(press(&mut h, false, true), 0);
+        assert!(h.menu.is_none());
+        assert_eq!(press(&mut h, false, true), 0);
+        press(&mut h, false, false);
+        assert_eq!(press(&mut h, true, true), 0x2000);
+        h.game_menu = false;
+        assert_eq!(press(&mut h, true, true), 0);
+        assert!(h.menu.is_none());
+        press(&mut h, false, false);
+        press(&mut h, false, true);
+        assert!(h.menu.as_ref().unwrap().page == Page::Exit);
+    }
+
+    #[test]
+    fn enter_dismisses_informational_pages() {
+        let mut h = Host::new(true, true, 100).unwrap();
+        for page in [Page::Report, Page::Shaders] {
+            h.open_menu(page);
+            h.use_menu(0x8000);
+            assert!(h.menu.is_none());
+        }
+    }
+
     #[test]
     fn exit_asks_first() {
         // Press these on a new exit menu, one per frame.

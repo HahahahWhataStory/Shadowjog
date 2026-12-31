@@ -102,15 +102,32 @@ impl Game<'_> {
         self.hide_cursor()?;
         self.clear_tasks();
         let descriptor = self.place(Ref::Scene);
-        let music = self.data8(descriptor + 1) as u16;
+        let mut music = self.data8(descriptor + 1) as u16;
+        let file = self
+            .scripts
+            .as_ref()
+            .and_then(|s| s.scene_music.get(&id))
+            .cloned();
+        // A file belongs to this scene only. Inherit the underlying bank
+        // track when the next scene says to keep the previous music.
+        if music == 255 && (file.is_some() || self.devices.music.player.is_some()) {
+            let old = if self.get(Field::LastEnemy(0)) < 0x8000 {
+                self.get(Field::CombatTrack(0))
+            } else {
+                self.get(Field::ActiveTrack(0))
+            };
+            music = if old == 0xffff { 0 } else { old & 0xff };
+        }
         // Let the track run on only if this scene keeps it. With music off or
         // an enemy left over, always stop it.
         if self.get(Field::MusicSetting(0)) & 2 == 0
             || self.get(Field::LastEnemy(0)) < 0x8000
+            || file.is_some()
             || (music != 255 && music != self.get(Field::ActiveTrack(0)))
         {
             self.stop_music()?;
         }
+        self.devices.music.player = None;
         let limits = self.data16(descriptor + 2);
         self.move_place(Ref::Limits, Place::linked(bank, limits));
         let map = self.data8(descriptor) as u16;
@@ -152,7 +169,9 @@ impl Game<'_> {
         let level = self.level_tiles(map)?;
         self.draw_map(level)?;
         let enabled = self.get(Field::MusicSetting(0)) & 2 != 0;
-        if !enabled || self.get(Field::ActiveTrack(0)) == 0xffff {
+        if enabled && let Some(file) = file {
+            self.play_file(&file, music)?;
+        } else if !enabled || self.get(Field::ActiveTrack(0)) == 0xffff {
             let track = if !enabled {
                 0
             } else if music == 255 {
@@ -182,6 +201,7 @@ impl Game<'_> {
     pub fn engine(&mut self, choice: Choice) -> Result {
         self.begin(choice)?;
         while self.tick()? {}
+        self.devices.music.player = None;
         self.token = self.byte(Byte::SoundToken);
         self.devices.frame_events(false, true);
         self.devices.set_line_channels(0);

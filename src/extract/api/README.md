@@ -28,6 +28,31 @@ TEXT.my_own_message = "This line is new."
 
 A changed text changes wherever it appears. The names are in `text`. Texts can have up to 255 plain ASCII characters and wrap by themselves, but a longer one may not fit its window. In speech, `|` marks a keyword. You can add messages and conversations. Use existing keywords and actor types.
 
+## Music
+
+Place a music file beside the Lua file that uses it. Pass just the filename, without folders. Supported formats are SPC v0.30, PCM WAV, MP3, Ogg Vorbis and FLAC. Use mono or stereo recordings. Recordings repeat until replaced or stopped. SPC playback follows the program inside the file, including its loop points.
+
+Call `register_scene_music(scene, filename)` at the top level of a plain Lua file such as `mods/morgue/music.lua`. The last registration for a scene wins. The track starts on entry and ends when leaving that scene. Press F5 during play to reload registrations and restart the scene.
+
+```lua
+register_scene_music(SCENE.morgue_003, "cold_storage.spc")
+register_scene_music(SCENE.morgue_012, "cold_storage.spc")
+```
+
+Inside a running behavior, `play_music(filename)` replaces the current music immediately. `stop_music()` silences the music and leaves sound effects alone. For example, an area trigger can run this behavior with `warning.wav` and `quiet.flac` next to it.
+
+```lua
+return function()
+  play_music("warning.wav")
+  sleep(180)
+  play_music("quiet.flac")
+  sleep(600)
+  stop_music()
+end
+```
+
+The music setting, stereo setting and character menu volume apply to file playback. A conversation or fight with its own music temporarily pauses the file and resumes it when the game restores the previous track.
+
 ## Adding a portrait conversation
 
 In a mod file such as `contact_5000.lua`, register a name, an existing conversation for its portrait and music, and the new reply script. The reply runs once for the greeting, then once for each Talk or Ask about selection. Use `say` for the text and `learn_keyword` to add topics. Finish each reply before returning control to the menu.
