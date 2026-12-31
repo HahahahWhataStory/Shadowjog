@@ -1,4 +1,3 @@
-# .github/workflows/release.yml
 name: Release
 
 on:
@@ -6,23 +5,77 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write   # needed to create the release
+  contents: read
 
 jobs:
-  release:
-    runs-on: windows-latest
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows-x64
+          - runner: macos-latest
+            platform: macos-universal
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal
-      - run: rustup default stable
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - name: Package
+      - name: Test and build Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked
+      - name: Package Windows
+        if: runner.os == 'Windows'
         run: |
           New-Item -ItemType Directory shadowjog
           Copy-Item target/release/shadowjog.exe, README.md, LICENSE shadowjog
           Compress-Archive shadowjog "shadowjog-$env:GITHUB_REF_NAME-windows-x64.zip"
+      - name: Test and build macOS
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          # Hosted Macs may lack a Metal device. Only skip GPU tests in that case.
+          args=()
+          if ! swift -e 'import Metal; exit(MTLCreateSystemDefaultDevice() == nil ? 1 : 0)'; then
+            args+=(--skip sprite_materials_share_a_draw --skip effects_compile_and_draw)
+          fi
+          cargo test --release --locked -- "${args[@]}"
+          cargo build --release --locked
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          mkdir shadowjog
+          lipo -create target/release/shadowjog target/x86_64-apple-darwin/release/shadowjog -output shadowjog/shadowjog
+          lipo shadowjog/shadowjog -verify_arch arm64
+          lipo shadowjog/shadowjog -verify_arch x86_64
+          codesign --force --sign - shadowjog/shadowjog
+          codesign --verify --all-architectures shadowjog/shadowjog
+          cp README.md LICENSE .github/Play.command shadowjog/
+          chmod +x shadowjog/Play.command
+          zip -r "shadowjog-${GITHUB_REF_NAME}-macos-universal.zip" shadowjog
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: shadowjog-*-${{ matrix.platform }}.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME (Get-Item *.zip).FullName --draft --generate-notes --verify-tag
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "shadowjog-${GITHUB_REF_NAME}-windows-x64.zip" \
+            "shadowjog-${GITHUB_REF_NAME}-macos-universal.zip" \
+            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --verify-tag

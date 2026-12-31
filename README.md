@@ -4,6 +4,10 @@
 
 ## Run it
 
+For a release build, unzip the archive for your system. On macOS, the universal ZIP supports Apple Silicon and Intel Macs. Open `Play.command` in the extracted folder to keep assets, settings and saves together. On Windows, open `shadowjog.exe`. The first launch asks for your headerless US Shadowrun ROM.
+
+### Build from source
+
 Install Rust through rustup. The project selects its Rust version automatically. On macOS, install the Xcode Command Line Tools with `xcode-select --install` if needed. On Windows, use the MSVC toolchain. First launch needs your US Shadowrun ROM without a copier header.
 
 ```sh
