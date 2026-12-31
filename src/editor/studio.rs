@@ -48,7 +48,7 @@ impl Scene {
         g.at_once(|g| {
             g.load_map(map)?;
             g.draw_tiles(Some(&mut graphics.sources))?;
-            (boxless, graphics.flat) = g.boxless_shapes()?;
+            boxless = g.boxless_shapes(&mut graphics)?;
             boxes = g.map_boxes()?;
             let bg = g.get(Field::Backdrop(0));
             video::colors(&mut g.devices, 0, &bg.to_le_bytes());
@@ -1619,6 +1619,19 @@ mod tests {
                 assert!(rails >= pairs * 2, "map {map:02X}: {rails} rails");
                 assert!(s.meshes.len() <= meshes::MOST, "map {map:02X}");
                 let baked = meshes::bake(&s.tiles.saved, &s.graphics, &s.meshes);
+                if map == 0x64 {
+                    let count = |kind| {
+                        baked
+                            .iter()
+                            .filter(|p| s.meshes[p.entry].value == kind)
+                            .count()
+                    };
+                    // The wire covers only part of the 128 x 48 partition, and
+                    // the balustrade adds to it.
+                    assert!((3000..4600).contains(&count(meshes::FENCE)));
+                    assert!((700..1000).contains(&count(meshes::BENCH)));
+                    assert!((450..600).contains(&count(meshes::PLANT)));
+                }
                 let open = baked.iter().filter(|p| p.face == meshes::Face::Unknown);
                 let open = open.count();
                 assert!(open < 100, "map {map:02X} has {open} pixels without a mesh");

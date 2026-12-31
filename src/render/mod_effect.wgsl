@@ -71,10 +71,13 @@ fn rail_gradient(at: u32) -> vec2f {
     let slope = bitcast<f32>(word & 0x7fffffffu);
     return select(vec2f(slope, 0), vec2f(0, slope), (word >> 31u) != 0u);
 }
-fn map_surface(world: vec2f) -> Surface {
+fn surface_word(world: vec2f) -> u32 {
     let q = vec2i(floor(world)) + vec2i(8 * MAP_BORDER, 0);
-    if any(q < vec2i(0)) || any(q >= 8 * MAP_SIZE) { return Surface(); }
-    let word = mod_tiles[SURFACES + 4u + 8u * MESHES + u32(q.y * 8 * MAP_SIZE.x + q.x)];
+    if any(q < vec2i(0)) || any(q >= 8 * MAP_SIZE) { return 0u; }
+    return mod_tiles[SURFACES + 4u + 8u * MESHES + u32(q.y * 8 * MAP_SIZE.x + q.x)];
+}
+fn map_surface(world: vec2f) -> Surface {
+    let word = surface_word(world);
     let face = (word >> 16u) & 7u;
     var normals = array(vec3f(0, 0, 1), vec3f(-1, 0, 0), vec3f(0, -1, 0), vec3f(-0.7071, -0.7071, 0));
     let z = f32(extractBits(bitcast<i32>(word), 0u, 16u)) / 16.0;
@@ -116,7 +119,16 @@ fn mesh_blocks(origin: vec3f, to: vec3f) -> bool {
         }
         let sum = (low.x + low.y + high.x + high.y) / 2.0;
         let t = (sum - origin.x - origin.y) / select(ray.x + ray.y, 1e-5, abs(ray.x + ray.y) < 1e-5);
-        if t > enter && t < leave { return true; }
+        // Fences stand at the smaller bound across their length. Plants use the
+        // same plane as a card. Only the visible pixels owned by this mesh cast shadows.
+        if kind == 4u || kind == 5u {
+            let along_x = high.x - low.x > high.y - low.y;
+            let crossing = select(t, select(a.x, a.y, along_x), kind == 4u);
+            if crossing >= enter && crossing <= leave && crossing > 0.0 && crossing < end {
+                let word = surface_word(world_pixel(origin + crossing * ray));
+                if (word >> 19u) == i && ((word >> 16u) & 7u) >= 2u { return true; }
+            }
+        } else if t > enter && t < leave { return true; }
     }
     return false;
 }

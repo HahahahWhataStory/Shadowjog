@@ -221,7 +221,15 @@ local function weather(view)
     for _, actor in ipairs(actors) do
         if #rows == 64 then break end
         if actor.kind ~= bulb_cover and not (concert and actor.kind == 0x55) then
-            rows[#rows + 1] = {actor.world_x, actor.world_y, actor.world_z, actor.mask}
+            -- Closed morgue doors are overlays on the cabinet or wall.
+            -- The shut tray ends above its anchor or stands against the wall.
+            -- Jake's peek animation redraws the same door from a second anchor,
+            -- 24 pixels below the door until the tray starts sliding out.
+            local flush = view.map == 0x64 and (actor.kind == 0x1b
+                or (actor.kind == 0x13 and (actor.world_y >= 510 or actor.lowest < 0))
+                or (actor.kind == 0x24 and actor.lowest == -24))
+            local mask = flush and -actor.mask or actor.mask
+            rows[#rows + 1] = {actor.world_x, actor.world_y, actor.world_z, mask}
             rows[2][4] = rows[2][4] + 1
         end
     end

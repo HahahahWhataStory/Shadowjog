@@ -100,7 +100,7 @@ Set `meshes = true` in the options to read the surface meshes of the map. The wo
 | WGSL name | Meaning |
 |---|---|
 | `map_surface(world)` | `Surface` with `face`, `normal` and `position` of a map pixel. Faces are 0 empty, 1 no mesh, 2 top, 3 wall toward smaller `x`, 4 wall toward smaller `y`, 5 card and 6 sloping stair rail. |
-| `mesh_blocks(origin, to)` | Whether a box, stair rail or card stands between two points, for shadows |
+| `mesh_blocks(origin, to)` | Whether scenery blocks a light ray between two points. Wire partitions, railings and plants use the visible pixels of their artwork. |
 | `actor_blocks(origin, to, stands, mask)` | Whether the drawn pixels of an actor are between two points. `stands` is its world position and `mask` its number from Lua. |
 | `actor_mask(mask, offset)` | Whether an actor is drawn at a pixel offset, an integer vector, from where it stands |
 | `actor_lowest(mask)` | The lowest row in which it is drawn, from where it stands, for mirroring it on the ground |
@@ -108,7 +108,7 @@ Set `meshes = true` in the options to read the surface meshes of the map. The wo
 
 `map_surface` describes the map, also behind actors. Pass their positions from Lua to light or shade them.
 
-Every actor in `view.actors` also has a `mask`, the number of its outline in the current frame. Pass `{actor.world_x, actor.world_y, actor.world_z, actor.mask}` in a row and give it to `actor_blocks`, which treats the picture as an upright stencil turned to the light. Find the actor that a pixel belongs to with `actor_mask(mask, vec2i(floor(world) - floor(world_pixel(stands))))`, and leave that one out when it is lit, so it does not shade itself.
+Every actor in `view.actors` also has a `mask`, the number of its outline in the current frame, and `lowest`, the signed pixel offset of its last drawn row from its anchor (the same as `actor_lowest(mask)`). Pass `{actor.world_x, actor.world_y, actor.world_z, actor.mask}` in a row and give it to `actor_blocks`, which treats the picture as an upright stencil turned to the light. Find the actor that a pixel belongs to with `actor_mask(mask, vec2i(floor(world) - floor(world_pixel(stands))))`, and leave that one out when it is lit, so it does not shade itself.
 
 Without the option every face is 0 and nothing blocks. Call `mesh_blocks` only for pixels within reach of a light, as it goes through all meshes.
 

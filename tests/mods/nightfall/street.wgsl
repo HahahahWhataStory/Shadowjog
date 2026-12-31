@@ -101,7 +101,7 @@ fn actor_reflection(p: vec2i, world: vec2f, shift: vec2f) -> vec4f {
     let first = first_actor();
     for (var n = first; n < first + u32(game.params[1].w); n++) {
         let actor = game.params[n];
-        let mask = u32(actor.w);
+        let mask = u32(abs(actor.w));
         let d = vec2i(floor(world) - floor(world_pixel(actor.xyz)));
         let below = d.y - actor_lowest(mask);
         if below < 1 || below > 52 || abs(d.x) > 56 || actor.x + actor.y >= nearest { continue; }
@@ -244,12 +244,12 @@ fn actor_at(world: vec2f) -> u32 {
         let actor = game.params[i];
         let depth = actor.x + actor.y;
         let d = floor(world) - floor(world_pixel(actor.xyz));
-        if depth < nearest && actor_mask(u32(actor.w), vec2i(d)) {
+        if depth < nearest && actor_mask(u32(abs(actor.w)), vec2i(d)) {
             nearest = depth;
             best = i;
         }
         // Things that people hold or throw may be actors without a row.
-        if abs(d.x) < 12.0 && d.y > -40.0 && d.y < 9.0 && depth < closest {
+        if actor.w > 0.0 && abs(d.x) < 12.0 && d.y > -40.0 && d.y < 9.0 && depth < closest {
             closest = depth;
             close = i;
         }
@@ -260,7 +260,7 @@ fn anyone_blocks(origin: vec3f, to: vec3f) -> bool {
     let first = first_actor();
     for (var i = first; i < first + u32(game.params[1].w); i++) {
         let actor = game.params[i];
-        if i != lit_actor && actor_blocks(origin, to, actor.xyz, u32(actor.w)) { return true; }
+        if actor.w > 0.0 && i != lit_actor && actor_blocks(origin, to, actor.xyz, u32(actor.w)) { return true; }
     }
     return false;
 }
@@ -475,8 +475,11 @@ fn shade(p: vec2i, world: vec2f, original: vec3f) -> vec3f {
             lit_actor = actor_at(world);
             if lit_actor == 0u { return original; }
             let actor = game.params[lit_actor];
-            let z = 768.0 - floor(world.y) - 0.5 - (actor.x + actor.y) / 2.0;
-            surface_at = Surface(5u, vec3f(-0.7071, -0.7071, 0.0), world_point(floor(world) + 0.5, z));
+            // Negative masks share the backing surface and its shadow.
+            if actor.w > 0.0 {
+                let z = 768.0 - floor(world.y) - 0.5 - (actor.x + actor.y) / 2.0;
+                surface_at = Surface(5u, vec3f(-0.7071, -0.7071, 0.0), world_point(floor(world) + 0.5, z));
+            }
         }
     }
     if dance || road {

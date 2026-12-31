@@ -1692,10 +1692,20 @@ mod tests {
             entry(meshes::BOX, [440, 440, 64, 479, 479, 104]),
             entry(meshes::RAIL, [500, 420, 64, 531, 423, 98]),
             entry(meshes::RAIL, [420, 500, 64, 423, 531, 98]),
+            entry(meshes::FENCE, [300, 296, 64, 300, 311, 100]),
+            entry(meshes::PLANT, [336, 336, 64, 343, 343, 88]),
+            entry(meshes::FENCE, [312, 320, 64, 327, 320, 100]),
         ];
-        let cells = vec![1; 2 * PADDED * ROWS];
+        let mut cells = vec![1; 2 * PADDED * ROWS];
+        // Adjacent pixels of a combined tile show the cutout and the art behind it.
+        for (tile, row, source) in [(2, 384, 0x1574), (3, 344, 0xfc4), (4, 360, 0x1574)] {
+            sources[tile].pixels = [5; 64];
+            sources[tile].pixels[0] = source;
+            cells[(BORDER + 48) * ROWS + row / 8] = tile as u16;
+        }
         let graphics = meshes::Graphics {
             sources: sources.clone(),
+            cutouts: [(0x1574, meshes::FENCE), (0xfc4, meshes::PLANT)].into(),
             ..Default::default()
         };
         let baked = meshes::bake(&cells, &graphics, &entries);
@@ -1703,6 +1713,14 @@ mod tests {
         // green the height and blue what the light reaches.
         let source = "fn shade(p: vec2i, world: vec2f, color: vec3f) -> vec3f {
             let s = map_surface(world);
+            if !mesh_blocks(vec3f(280,300.5,83.5), vec3f(320,300.5,83.5))
+                || mesh_blocks(vec3f(280,301.5,83), vec3f(320,301.5,83))
+                || !mesh_blocks(vec3f(319.5,300,87.75), vec3f(319.5,340,87.75))
+                || mesh_blocks(vec3f(318.5,300,88.25), vec3f(318.5,340,88.25))
+                || !mesh_blocks(vec3f(330,330.5,83.5), vec3f(350,350.5,83.5))
+                || mesh_blocks(vec3f(330,331.5,83.5), vec3f(350,351.5,83.5)) {
+                return vec3f(1.0);
+            }
             // Horizontal rays at the same height pass above the low
             // end and strike the high end, on both orientations.
             if mesh_blocks(vec3f(504,400,84), vec3f(504,440,84))

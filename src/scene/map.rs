@@ -3,7 +3,7 @@
 //! table with use counts, and is drawn into video memory at the end.
 use crate::Game;
 use crate::Result;
-use crate::assets::{Asset, Place};
+use crate::assets::{Asset, Place, meshes};
 use crate::devices::picture::TileSources;
 use crate::state::Field;
 use crate::state::tables::*;
@@ -156,8 +156,11 @@ impl Game<'_> {
     /// wall. One with a depth for each tile lies flat, such as pavement or a
     /// roof. Also gives the graphics of all that is flat and has no boxes, without
     /// the ground.
-    pub(crate) fn boxless_shapes(&mut self) -> Result<(Vec<Boxless>, BTreeSet<u16>)> {
-        let (mut found, mut flat) = (vec![], BTreeSet::new());
+    pub(crate) fn boxless_shapes(
+        &mut self,
+        graphics: &mut meshes::Graphics,
+    ) -> Result<Vec<Boxless>> {
+        let mut found = vec![];
         let mut p = self.get(Field::Shapes(0)) as u32;
         for _ in 0..2 {
             let count = MAP_SOURCE.get(self, p);
@@ -193,14 +196,33 @@ impl Game<'_> {
                     };
                     let mut own = BTreeSet::new();
                     let part = self.boxless_part(picture, at, turn, depth + shift, z, &mut own);
-                    if !boxed {
-                        flat.append(&mut own)
+                    // Grass and paving at the foot of railings and curbs is drawn
+                    // upright, but it is ground.
+                    if matches!(shape & 0x1fff, 0x0c3 | 0x16d | 0x16e) {
+                        graphics.flat.append(&mut own);
+                        continue;
+                    }
+                    if !boxed && part.as_ref().is_some_and(|p| !p.upright) {
+                        graphics.flat.append(&mut own)
+                    }
+                    // A composite tile may show the foreground and several
+                    // things behind it. Keep the individual graphic numbers.
+                    let kind = match shape & 0x1fff {
+                        0x02e | 0x189 => Some(meshes::BENCH),
+                        0x177 => Some(meshes::PLANT),
+                        0x0cd | 0x0e7 | 0x20a | 0x20d | 0x217 => Some(meshes::FENCE),
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        graphics
+                            .cutouts
+                            .extend(own.into_iter().map(|tile| (tile, kind)));
                     }
                     found.extend(part.map(|p| Boxless { boxed, ..p }))
                 }
             }
         }
-        Ok((found, flat))
+        Ok(found)
     }
     /// The bounds of one picture. `turn` is the direction of its columns.
     fn boxless_part(
@@ -210,7 +232,7 @@ impl Game<'_> {
         turn: i32,
         depth: i32,
         level: i32,
-        flat: &mut BTreeSet<u16>,
+        tiles: &mut BTreeSet<u16>,
     ) -> Option<Boxless> {
         let data = self.follow(Asset::Pictures + (picture.wrapping_mul(3) & 0x7fff) as u32);
         let size = self.data8(data) as i32;
@@ -232,9 +254,7 @@ impl Game<'_> {
                     corners += i32::from((i == 0 || i == columns) && (j == 0 || j == rows));
                     continue;
                 }
-                if !upright {
-                    flat.insert(tile & 0x3fff);
-                }
+                tiles.insert(tile & 0x3fff);
                 // On a line of sight, y - x is constant. An upright column has the
                 // depth of its middle.
                 let edges: &[i32] = if upright { &[4] } else { &[0, 8] };

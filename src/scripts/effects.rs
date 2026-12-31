@@ -179,7 +179,9 @@ fn update(
             // Counted from one. It stays the same if Lua leaves out some actors.
             let at = [0x600 + y - x, 0xc00 - d - z];
             let picture = game.get(Field::AnimationFrame(a));
-            masks.extend(sprites::mask(game.rom, picture, at));
+            let mask = sprites::mask(game.rom, picture, at);
+            actor.set("lowest", mask[0] as i32)?;
+            masks.extend(mask);
             actor.set("mask", masks.len() / sprites::MASK_WORDS)?;
             if a == u32::from(player) {
                 ctx.set("player", actor.clone())?;
@@ -454,6 +456,37 @@ mod tests {
         assert_eq!(stage[26], [500., 500., 80., -11.]);
         assert_eq!(stage[1][3], 34.);
         assert_eq!(stage[60][3], 44.);
+    }
+
+    #[test]
+    fn morgue_door_overlays_share_the_backing_mesh() {
+        let (lua, effects) = nightfall();
+        let ctx = lua.create_table().unwrap();
+        ctx.set("map", 0x64).unwrap();
+        ctx.set("seconds", 30.).unwrap();
+        let actors = lua
+            .load(
+                r#"
+            return {
+                {kind=0x13, world_x=402, world_y=494, world_z=64, mask=1, lowest=4},
+                {kind=0x13, world_x=402, world_y=494, world_z=64, mask=2, lowest=-2},
+                {kind=0x13, world_x=393, world_y=512, world_z=64, mask=3, lowest=3},
+                {kind=0x1b, world_x=455, world_y=409, world_z=64, mask=4, lowest=4},
+                {kind=0x24, world_x=351, world_y=500, world_z=64, mask=5, lowest=-24},
+                {kind=0x24, world_x=351, world_y=500, world_z=64, mask=6, lowest=-18},
+            }
+        "#,
+            )
+            .eval::<Table>()
+            .unwrap();
+        ctx.set("actors", actors).unwrap();
+        let mut rows = [[0.; 4]; PARAM_ROWS];
+        evaluate(&lua, effects.maps[&0x64].1.clone().unwrap(), ctx, &mut rows).unwrap();
+        let first = 2 + rows[1][0] as usize;
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(|i| rows[first + i][3]),
+            [1., -2., -3., -4., -5., 6.]
+        );
     }
 
     #[test]

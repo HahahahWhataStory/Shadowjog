@@ -21,7 +21,13 @@ pub const FLOOR: u16 = 1;
 pub const CARD: u16 = 2;
 /// A solid stair side with a sloping upper edge along its longer axis.
 pub const RAIL: u16 = 3;
-pub const KINDS: [&str; 4] = ["box", "floor", "card", "rail"];
+/// Upright cutouts. Fences follow their longer horizontal axis, at the smaller
+/// bound of the other, and foliage faces the camera.
+pub const FENCE: u16 = 4;
+pub const PLANT: u16 = 5;
+/// One solid piece of a bench, limited to bench artwork when baking.
+pub const BENCH: u16 = 6;
+pub const KINDS: [&str; 7] = ["box", "floor", "card", "rail", "fence", "plant", "bench"];
 /// Size of the picture of a whole map, with its margins.
 pub const WIDTH: usize = 8 * PADDED;
 pub const HEIGHT: usize = 8 * ROWS;
@@ -83,7 +89,7 @@ pub fn validate(entries: &[Entry]) -> Result {
     for (i, e) in entries.iter().enumerate() {
         let b = e.bounds.map(|v| v as i16);
         if e.value as usize >= KINDS.len() || e.extra > 1 {
-            return Err(format!("Mesh {}: kind is 0 to 3, all art 0 or 1", i + 1));
+            return Err(format!("Mesh {}: kind is 0 to 6, all art 0 or 1", i + 1));
         }
         if (0..3).any(|i| b[i] > b[i + 3]) {
             return Err(format!("Mesh {}: reversed bounds", i + 1));
@@ -235,10 +241,72 @@ pub fn derive(boxes: Vec<[u16; 6]>, boxless: Vec<Boxless>) -> Vec<Entry> {
         })
         .map(|s| s.entry(0, level as i16 as i32))
         .collect();
-    let boxes = boxes
-        .iter()
-        .map(|&b| entry(if stair_rail(b, &boxes) { RAIL } else { BOX }, b));
-    merge([floor].into_iter().chain(boxes).chain(others).collect())
+    let mut pieces = vec![floor];
+    for &b in &boxes {
+        let [x, y, z, right, far, top] = b.map(|n| n as i16 as i32);
+        let piece = |kind, bounds: [i32; 6]| entry(kind, bounds.map(|n| n as u16));
+        // Collision bounds include the last horizontal unit. These signatures
+        // distinguish the original scenery even when its placement is mirrored.
+        match [right - x, far - y, top - z] {
+            // Park bench ($002E). Leave the middle below the seat open.
+            [11, 27, 19] | [27, 11, 19] => {
+                let mirror = right - x == 27;
+                // The sprite spans 32 pixels: 24 along the seat and 8 across.
+                // Two planks with daylight between them sit on the uprights.
+                for [u, v, h, a, b, k] in [
+                    [0, 0, 6, 7, 23, 8],
+                    [6, 0, 10, 7, 23, 12],
+                    [6, 0, 14, 7, 23, 16],
+                    [0, 2, 0, 6, 3, 6],
+                    [0, 20, 0, 6, 21, 6],
+                    [6, 2, 8, 7, 3, 14],
+                    [6, 20, 8, 7, 21, 14],
+                ] {
+                    let bounds = if mirror {
+                        [x + v, y + u, z + h, x + b, y + a, z + k]
+                    } else {
+                        [x + u, y + v, z + h, x + a, y + b, z + k]
+                    };
+                    pieces.push(piece(BENCH, bounds));
+                }
+            }
+            // The pot ($0177) is narrower than its 16 by 24 picture.
+            [5, 5, 21] => pieces.push(piece(PLANT, [x - 2, y - 2, z, x + 5, y + 5, z + 24])),
+            // Wooden bench ($0189). A thin seat on two legs, and one plank as its
+            // back with daylight below it.
+            [9, 35, 17] | [35, 9, 17] => {
+                let mirror = right - x == 35;
+                for [u, v, h, a, b, k] in [
+                    [0, 1, 8, 5, 30, 9],
+                    [7, 2, 10, 7, 30, 16],
+                    [3, 9, 0, 4, 9, 8],
+                    [3, 25, 0, 4, 25, 8],
+                    [6, 3, 8, 6, 4, 12],
+                    [6, 19, 8, 6, 20, 12],
+                ] {
+                    let bounds = if mirror {
+                        [x + v, y + u, z + h, x + b, y + a, z + k]
+                    } else {
+                        [x + u, y + v, z + h, x + a, y + b, z + k]
+                    };
+                    pieces.push(piece(BENCH, bounds));
+                }
+            }
+            // Iron railings ($00CD and $00E7). Their picture starts two units
+            // before the box.
+            [5, 32, 9] => pieces.push(piece(FENCE, [x + 1, y - 2, z, x + 1, y + 29, z + 14])),
+            [32, 5, 9] => pieces.push(piece(FENCE, [x - 2, y + 1, z, x + 29, y + 1, z + 14])),
+            // The balustrade of the morgue ($0217).
+            [4, 15, 13] => pieces.push(piece(FENCE, [x, y - 2, z, x, y + 13, z + 16])),
+            // Wire panels ($020A) and the panel above the door ($020D).
+            [8, 31, 47] | [8, 15, 45] => {
+                pieces.push(piece(FENCE, [x + 4, y, z, x + 4, y + 31, z + 48]));
+            }
+            _ => pieces.push(entry(if stair_rail(b, &boxes) { RAIL } else { BOX }, b)),
+        }
+    }
+    pieces.extend(others);
+    merge(pieces)
 }
 
 impl Boxless {
@@ -281,7 +349,7 @@ fn extend(entries: &mut [Entry]) {
     for e in entries {
         let mut b = e.bounds.map(|v| v as i16 as i32);
         let (along_x, along_y) = (b[3] - b[0], b[4] - b[1]);
-        if matches!(e.value, CARD | RAIL) || along_x.max(along_y) < 24 {
+        if matches!(e.value, CARD | RAIL | PLANT | BENCH) || along_x.max(along_y) < 24 {
             continue;
         }
         let near = |d: i32| (SIDE - NEAR..SIDE + MORE).contains(&d);
@@ -371,7 +439,7 @@ pub fn complete(
 fn grow(
     e: &Entry,
     side: usize,
-    art: &[Option<bool>],
+    art: &[Option<Art>],
     baked: &[Pixel],
     open: &BTreeSet<usize>,
 ) -> Option<(usize, Entry)> {
@@ -382,7 +450,7 @@ fn grow(
     let length = [b[3] - b[0], b[4] - b[1]];
     // Walls go on along their length, or up and down.
     let along = axis == 2 && e.value == BOX || axis < 2 && length[axis] >= length[1 - axis];
-    if matches!(e.value, CARD | RAIL) || open.len() < WORTH || !along {
+    if matches!(e.value, CARD | RAIL | FENCE | PLANT | BENCH) || open.len() < WORTH || !along {
         return None;
     }
     let piece = |low: i32, high: i32| {
@@ -454,6 +522,8 @@ pub struct Graphics {
     pub sources: Vec<TileSources>,
     /// Those of the ground, pavement and roofs. All others are upright scenery.
     pub flat: BTreeSet<u16>,
+    /// Original graphic number to the mesh kind that follows its silhouette.
+    pub cutouts: BTreeMap<u16, u16>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -497,7 +567,18 @@ fn hit(e: &Entry, x: usize, y: usize, slack: f32) -> Option<(f32, Face, [f32; 3]
     let low = [b[0], b[1], b[2]].map(|v| v - slack);
     let high = [b[3] + 1., b[4] + 1., b[5]].map(|v| v + slack);
     let inside = |v: f32, i: usize| (low[i]..=high[i]).contains(&v);
-    if e.value == CARD {
+    if e.value == FENCE {
+        let along_x = b[3] - b[0] > b[4] - b[1];
+        let (px, face) = if along_x {
+            (b[1] - d, Face::Left)
+        } else {
+            (b[0], Face::Right)
+        };
+        let at = [px, px + d, up - px - d / 2.];
+        let along = usize::from(!along_x);
+        return (inside(at[along], along) && inside(at[2], 2)).then_some((px + at[1], face, at));
+    }
+    if matches!(e.value, CARD | PLANT) {
         let sum = (low[0] + high[0] + low[1] + high[1]) / 2.;
         let z = up - sum / 2.;
         let wide = (low[1] - high[0]..=high[1] - low[0]).contains(&d);
@@ -549,8 +630,14 @@ fn hit(e: &Entry, x: usize, y: usize, slack: f32) -> Option<(f32, Face, [f32; 3]
         .or_else(|| on(Face::Left, low[1] - d))
 }
 
-/// Whether each pixel of the map has flat art. None if it has no picture.
-fn art(cells: &[u16], graphics: &Graphics) -> Vec<Option<bool>> {
+/// The graphic that owns the visible pixel, after map flips and layer priority.
+#[derive(Clone, Copy)]
+struct Art {
+    flat: bool,
+    cutout: Option<u16>,
+}
+
+fn art(cells: &[u16], graphics: &Graphics) -> Vec<Option<Art>> {
     let look = |i: usize| {
         let (x, y) = (i % WIDTH, i / WIDTH);
         let cell = x / 8 * ROWS + y / 8;
@@ -564,13 +651,20 @@ fn art(cells: &[u16], graphics: &Graphics) -> Vec<Option<bool>> {
             let source = graphics.sources.get((word & 1023) as usize)?;
             Some(source.pixels[8 * v + u] & 0x3fff).filter(|&s| s != 0)
         })?;
-        Some(graphics.flat.contains(&source))
+        Some(Art {
+            flat: graphics.flat.contains(&source),
+            cutout: graphics.cutouts.get(&source).copied(),
+        })
     };
     (0..WIDTH * HEIGHT).map(look).collect()
 }
 /// Whether an entry is for this kind of art.
-fn takes(e: &Entry, art: Option<bool>) -> bool {
-    art.is_some_and(|flat| e.extra != 0 || flat == (e.value == FLOOR))
+fn takes(e: &Entry, art: Option<Art>) -> bool {
+    // Use the original pixel owner, including through holes in combined tiles.
+    art.is_some_and(|a| match e.value {
+        FENCE | PLANT | BENCH => a.cutout == Some(e.value),
+        _ => e.extra != 0 || a.flat == (e.value == FLOOR),
+    })
 }
 
 /// Find the mesh of every pixel of the map, column by row as on the screen.
@@ -584,7 +678,7 @@ pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel>
             at: [0.; 3],
         })
         .collect();
-    let mut depths = vec![f32::MAX; WIDTH * HEIGHT];
+    let mut depths = vec![(true, f32::MAX); WIDTH * HEIGHT];
     // Pixels just outside of every mesh go to the nearest one after that.
     for slack in [0., SLACK] {
         let open: Vec<_> = out.iter().map(|p| p.face == Face::Unknown).collect();
@@ -608,9 +702,12 @@ pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel>
                     if !open[i] || !takes(e, art[i]) {
                         continue;
                     }
-                    if let Some((depth, face, at)) = hit(e, x, y, slack)
-                        && depth < depths[i]
-                    {
+                    if let Some((depth, face, at)) = hit(e, x, y, slack) {
+                        // An exact graphic match wins over overlapping generic boxes.
+                        let depth = (!matches!(e.value, FENCE | PLANT | BENCH), depth);
+                        if depth >= depths[i] {
+                            continue;
+                        }
                         depths[i] = depth;
                         out[i] = Pixel {
                             face,
@@ -632,7 +729,7 @@ const WORDS: usize = 8;
 pub const PACKED: usize = 4 + MOST * WORDS + WIDTH * HEIGHT;
 
 /// mod_effect.wgsl reads height in sixteenths in bits 0..16, face in
-/// 16..19 and, on sloping faces, the rail index in the remaining bits.
+/// 16..19 and the mesh index for slopes and cutouts in the remaining bits.
 pub fn pack(pixels: &[Pixel], entries: &[Entry]) -> Vec<u32> {
     if entries.len() > MOST {
         eprintln!(
@@ -657,11 +754,11 @@ pub fn pack(pixels: &[Pixel], entries: &[Entry]) -> Vec<u32> {
         for (word, v) in words.iter_mut().zip(b) {
             *word = v.to_bits()
         }
-        words[6] = e.value as u32;
+        words[6] = if e.value == BENCH { BOX } else { e.value } as u32;
     }
     out.extend(pixels.iter().map(|p| {
         let height = (p.at[2] * 16.).round() as i16 as u16;
-        let owner = if p.face == Face::Rail && p.entry < count {
+        let owner = if p.entry < count && !matches!(p.face, Face::Empty | Face::Unknown) {
             p.entry as u32
         } else {
             0
@@ -732,6 +829,7 @@ mod tests {
         let graphics = Graphics {
             sources,
             flat: [5].into(),
+            ..Default::default()
         };
         let floor = entry(FLOOR, 0, [0, 0, 64, 1023, 1023, 64]);
         let solid = entry(BOX, 0, [400, 400, 64, 439, 439, 104]);
@@ -776,6 +874,94 @@ mod tests {
         assert!(baked.iter().all(|p| p.face == Face::Empty));
     }
     #[test]
+    fn benches_have_open_legs_and_slatted_backs() {
+        let saved = decode(9, crate::assets::patches::bundled_mesh(9).unwrap()).unwrap();
+        for (bounds, mirror) in [
+            ([368, 432, 64, 379, 459, 83], false),
+            ([176, 416, 64, 203, 427, 83], true),
+        ] {
+            let entries = derive(vec![bounds], vec![]);
+            let parts = &entries[1..];
+            assert_eq!(parts.len(), 7);
+            assert!(parts.iter().all(|e| e.value == BENCH && saved.contains(e)));
+            let solid = |u: u16, v: u16, h: u16| {
+                let (x, y) = if mirror { (v, u) } else { (u, v) };
+                let point = [bounds[0] + x, bounds[1] + y, bounds[2] + h];
+                parts
+                    .iter()
+                    .any(|e| (0..3).all(|i| (e.bounds[i]..=e.bounds[i + 3]).contains(&point[i])))
+            };
+            assert!(solid(3, 2, 3) && solid(3, 12, 7) && !solid(3, 12, 3));
+            assert!(solid(6, 12, 11) && solid(6, 12, 15) && !solid(6, 12, 13));
+        }
+        // The wooden bench has two legs, and one plank above an open gap.
+        for (bounds, mirror) in [
+            ([578, 410, 64, 587, 445, 81], false),
+            ([442, 242, 64, 477, 251, 81], true),
+        ] {
+            let parts = &derive(vec![bounds], vec![])[1..];
+            assert_eq!(parts.len(), 6);
+            let solid = |u: u16, v: u16, h: u16| {
+                let (x, y) = if mirror { (v, u) } else { (u, v) };
+                let point = [bounds[0] + x, bounds[1] + y, bounds[2] + h];
+                (parts.iter())
+                    .any(|e| (0..3).all(|i| (e.bounds[i]..=e.bounds[i + 3]).contains(&point[i])))
+            };
+            assert!(parts.iter().all(|e| e.value == BENCH));
+            assert!(solid(3, 9, 3) && solid(3, 15, 8) && !solid(3, 15, 3));
+            assert!(solid(7, 15, 13) && !solid(7, 15, 9));
+        }
+    }
+    #[test]
+    fn railings_follow_both_axes() {
+        let saved = decode(9, crate::assets::patches::bundled_mesh(9).unwrap()).unwrap();
+        for (boxes, face) in [
+            (
+                [
+                    [501, 304, 64, 506, 336, 73],
+                    [501, 336, 64, 506, 368, 73],
+                    [501, 368, 64, 506, 400, 73],
+                    [501, 400, 64, 506, 432, 73],
+                    [501, 432, 64, 506, 464, 73],
+                ]
+                .to_vec(),
+                Face::Right,
+            ),
+            (
+                [
+                    [392, 477, 64, 424, 482, 73],
+                    [408, 477, 64, 440, 482, 73],
+                    [440, 477, 64, 472, 482, 73],
+                    [472, 477, 64, 504, 482, 73],
+                ]
+                .to_vec(),
+                Face::Left,
+            ),
+        ] {
+            let fence = &derive(boxes, vec![])[1..];
+            assert!(fence.iter().all(|e| e.value == FENCE));
+            // Overlapping pieces lie on the saved railing.
+            let whole = (saved.iter())
+                .find(|s| {
+                    s.value == FENCE
+                        && fence.iter().all(|e| {
+                            (0..3).all(|i| {
+                                s.bounds[i] <= e.bounds[i] && s.bounds[i + 3] >= e.bounds[i + 3]
+                            })
+                        })
+                })
+                .unwrap();
+            let b = whole.bounds.map(|v| v as f32);
+            let [x, y] = [(b[0] + b[3]) / 2., (b[1] + b[4]) / 2.];
+            let column = (y - x) as i32 + 384 + 8 * BORDER as i32;
+            let row = 768 - ((x + y) / 2.) as i32 - 70;
+            let (_, found, at) = hit(whole, column as usize, row as usize, 0.).unwrap();
+            assert_eq!(found, face);
+            assert!((at[0] - x).abs() < 2. && (at[1] - y).abs() < 2. && (at[2] - 70.).abs() < 2.);
+        }
+    }
+
+    #[test]
     fn derived_pieces_are_joined() {
         // Fence, fence, a post at its side and a roof.
         let fence = |x| [x, 429, 64, x + 32, 434, 73];
@@ -803,7 +989,7 @@ mod tests {
             derive(boxes, vec![roof, pavement]),
             [
                 entry(FLOOR, 0, [65024, 65024, 64, 1535, 1535, 64]),
-                entry(BOX, 0, [100, 429, 64, 196, 434, 73]),
+                entry(FENCE, 0, [98, 430, 64, 193, 430, 78]),
                 entry(BOX, 0, [500, 429, 64, 507, 434, 119]),
                 entry(FLOOR, 0, [0, 0, 200, 50, 50, 200]),
             ]
@@ -815,7 +1001,7 @@ mod tests {
         sources[1].pixels = [5; 64];
         let graphics = Graphics {
             sources,
-            flat: [].into(),
+            ..Default::default()
         };
         // The picture of a wall along x that goes on to both sides of its box,
         // higher up at one end, and of something round in front of it.
