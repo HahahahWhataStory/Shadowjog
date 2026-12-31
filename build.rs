@@ -15,15 +15,20 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=shadowjog=-Wl,-stack_size,0x1000000");
     }
     println!("cargo:rerun-if-changed=patches");
-    let mut code = String::from("fn bundled(id:u16)->Option<&'static str>{match id {");
-    for id in 0..=0xa4 {
-        let path = PathBuf::from(format!("patches/{id:02X}.patch"));
-        if path.is_file() {
-            let text = fs::read_to_string(path).unwrap();
-            code.push_str(&format!("{id}=>Some({text:?}),"));
+    let mut code = String::new();
+    for (name, kind) in [("bundled", "patch"), ("bundled_mesh", "mesh")] {
+        code.push_str(&format!(
+            "pub fn {name}(id:u16)->Option<&'static str>{{match id {{"
+        ));
+        for id in 0..=0xa4 {
+            let path = PathBuf::from(format!("patches/{id:02X}.{kind}"));
+            if path.is_file() {
+                let text = fs::read_to_string(path).unwrap();
+                code.push_str(&format!("{id}=>Some({text:?}),"));
+            }
         }
+        code.push_str("_=>None}}\n");
     }
-    code.push_str("_=>None}}");
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("patches.rs"),
         code,

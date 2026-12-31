@@ -1,7 +1,7 @@
 //! Lua supplies a small snapshot with the map. A captured picture can be
 //! drawn repeatedly without calling Lua or looking at a different scene.
 use super::lua::sibling;
-use crate::{Game, Result, state::Field};
+use crate::{Game, Result, assets::Place, state::Field};
 use mlua::{Function, HookTriggers, Lua, Table};
 use std::{
     collections::HashMap,
@@ -185,7 +185,91 @@ fn evaluate(
 }
 
 impl Game<'_> {
+    /// Show the meshes of the map and a card for every actor, in place of the
+    /// scene's own effect.
+    fn update_mesh_overlay(&mut self) -> Result {
+        let mut view = None;
+        self.devices
+            .change_map(|m| view = Some((m.scene_id, m.effect.as_ref().map(|e| e.art.clone()))));
+        let Some((scene, art)) = view else {
+            return Ok(());
+        };
+        let art = match art {
+            Some(art) => art,
+            None => {
+                let id = self.world.room.as_ref().map_or(scene, |r| r.id);
+                match crate::editor::studio::mesh_overlay(self, id) {
+                    Ok(art) => Rc::new(art),
+                    Err(e) => {
+                        eprintln!("Mesh overlay: {e}");
+                        self.debug.meshes = false;
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        let frame = self.devices.frame_number();
+        self.at_once(|g| {
+            let mut params = [[0.; 4]; 32];
+            // The outgoing map can still be fading as the next scene loads.
+            if g.get(Field::Scene(0)) == scene {
+                // There is room for fifteen, so skip those out of sight.
+                let cards = g.actor_cards();
+                for (i, [card, foot]) in cards.into_iter().take(15).enumerate() {
+                    params[1 + 2 * i] = card;
+                    params[2 + 2 * i] = foot;
+                    params[0][0] = (i + 1) as f32;
+                }
+            }
+            let effect = Snapshot { art, frame, params };
+            g.devices.change_map(|m| m.effect = Some(effect));
+            Ok(())
+        })
+    }
+    /// An upright rectangle around the picture of each actor in view, and the
+    /// point it stands on. All in pixels of the map.
+    fn actor_cards(&mut self) -> Vec<[[f32; 4]; 2]> {
+        let last = self.get(Field::LastActor(0));
+        if last >= 88 {
+            return vec![];
+        }
+        let scroll = [Field::ScrollX(0), Field::ScrollY(0)].map(|p| self.get(p) as i32 / 4);
+        let mut cards = vec![];
+        for i in (0..=u32::from(last)).step_by(2) {
+            let a = u32::from(self.get(Field::Active(i)));
+            if a >= 88 || self.get(Field::Flags(a)) & 128 != 0 {
+                continue;
+            }
+            let frame = self.get(Field::AnimationFrame(a));
+            if frame == 0 {
+                continue;
+            }
+            let layout = self.rom.at(Place::frame(frame));
+            let [x, y, d, z] = [Field::X(a), Field::Y(a), Field::Depth(a), Field::Z(a)]
+                .map(|f| i32::from(self.get(f)));
+            // The same sums as for the picture itself, which wrap at 16 bits.
+            let sum = |v: i32| (v as i16 >> 2) as i32;
+            let left = sum(0x600 + y - x - 2 * layout[0] as i32);
+            let top = sum(0xc00 - d - z - 2 * layout[1] as i32);
+            let right = left + 16 * (layout[2] & 15) as i32;
+            let bottom = top + 16 * (layout[2] >> 4) as i32;
+            let margin = crate::devices::picture::MARGIN;
+            if right < scroll[0] - margin
+                || left > scroll[0] + 256 + margin
+                || bottom < scroll[1]
+                || top > scroll[1] + 224
+            {
+                continue;
+            }
+            let foot = [sum(0x600 + y - x), sum(0xc00 - d - z), 0, 0];
+            cards.push([[left, top, right, bottom], foot].map(|v| v.map(|n| n as f32)))
+        }
+        cards
+    }
     pub(crate) fn update_scene_effect(&mut self) -> Result {
+        if self.debug.meshes {
+            return self.update_mesh_overlay();
+        }
         let Some(scripts) = &self.scripts else {
             return Ok(());
         };
@@ -284,6 +368,25 @@ mod tests {
         assert_eq!(sample(74.)[2..], sample(115.)[2..]);
     }
 
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn mesh_overlay_replaces_the_weather() {
+        let mut game = crate::test_game(4568);
+        game.levels = Some("assets/levels".into());
+        game.mods = Some("tests/mods/nightfall".into());
+        game.scripts = Some(game.load_scripts().unwrap());
+        game.debug.meshes = true;
+        assert_eq!(game.run(), Err(String::new()));
+        let map = game.devices.picture().map.as_ref().unwrap();
+        let effect = map.effect.as_ref().unwrap();
+        assert_eq!(effect.art.name, "meshes");
+        assert!(effect.params[0][0] >= 1.);
+        // Every actor stands within the width of its card.
+        for i in 0..effect.params[0][0] as usize {
+            let [card, foot] = [effect.params[1 + 2 * i], effect.params[2 + 2 * i]];
+            assert!((card[0]..=card[2]).contains(&foot[0]), "{card:?} {foot:?}");
+        }
+    }
     #[test]
     #[ignore = "needs ROM assets"]
     fn demo_records_the_weather_with_the_picture() {

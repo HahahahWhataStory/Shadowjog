@@ -3,10 +3,13 @@
 use super::*;
 use crate::assets::Asset;
 use crate::assets::levels;
+use crate::assets::meshes;
 use crate::assets::world::*;
 use crate::devices::Devices;
+use crate::devices::picture::TileSources;
 use crate::host::Host;
 use crate::scene::collision::{BOUNDS, BoxId};
+use crate::scripts::effects::Art;
 use crate::state::{Field, Ref};
 use std::{cell::RefCell, collections::BTreeMap, fs, rc::Rc};
 
@@ -14,6 +17,10 @@ struct Scene {
     room: Room,
     saved: Option<String>,
     tiles: Document,
+    mesh: meshes::Document,
+    /// Its entries, as edited here.
+    meshes: Vec<Entry>,
+    graphics: meshes::Graphics,
     picture: Picture,
     pixels: Vec<u32>,
 }
@@ -33,9 +40,16 @@ impl Scene {
             base,
             ..Default::default()
         };
+        let (mut boxes, mut boxless) = (vec![], vec![]);
+        let mut graphics = meshes::Graphics {
+            sources: vec![TileSources::EMPTY; 1024],
+            ..Default::default()
+        };
         g.at_once(|g| {
             g.load_map(map)?;
-            g.draw_tiles(None)?;
+            g.draw_tiles(Some(&mut graphics.sources))?;
+            (boxless, graphics.flat) = g.boxless_shapes()?;
+            boxes = g.map_boxes()?;
             let bg = g.get(Field::Backdrop(0));
             video::colors(&mut g.devices, 0, &bg.to_le_bytes());
             for i in 1..=g.get(Field::ColorCount(0)) {
@@ -98,10 +112,16 @@ impl Scene {
                     p += 12;
                 }
             }
+            graphics.flat.extend(g.ground_graphics()?);
             Ok(())
         })?;
         let room = room.unwrap_or(original);
         let tiles = Self::tiles(game, &room, map)?;
+        if room.blank {
+            boxes.clear();
+            boxless.clear()
+        }
+        let mesh = meshes::Document::open(&game.patches, tiles.id, meshes::derive(boxes, boxless))?;
         video::set(
             &mut g.devices,
             crate::devices::settings::Setting::Brightness,
@@ -115,6 +135,9 @@ impl Scene {
             room,
             saved: disk,
             tiles,
+            meshes: mesh.saved.clone(),
+            mesh,
+            graphics,
             picture: g.devices.picture().clone(),
             pixels: vec![],
         };
@@ -148,6 +171,18 @@ impl Scene {
         );
         self.pixels = pixels[TOP * W..(TOP + H) * W].to_vec();
     }
+}
+
+/// The meshes of a scene as an effect for the picture of its map.
+pub(crate) fn mesh_overlay(g: &Game, id: u16) -> Result<Art> {
+    let s = Scene::open(g, id)?;
+    let baked = meshes::bake(&s.tiles.saved, &s.graphics, &s.meshes);
+    Ok(Art {
+        name: "meshes".into(),
+        source: include_str!("../render/meshes.wgsl").into(),
+        size: (meshes::WIDTH as u32, meshes::HEIGHT as u32),
+        rgba: meshes::paint(&baked),
+    })
 }
 
 fn catalog(g: &Game) -> Vec<(u16, Vec<u16>)> {
@@ -189,7 +224,14 @@ const Y: i32 = 60;
 const INK: u32 = 0xe6edf8;
 const DIM: u32 = 0x9caec6;
 const PANEL: u32 = 0x18263b;
-const COLORS: [u32; 6] = [0xff736b, 0x55ddd8, 0xfac25b, 0x91ed81, 0xd398ff, 0x68a3ff];
+/// Meshes belong to the map and have a file of their own. All other layers are
+/// those of the room.
+const MESH: usize = NAMES.len();
+const TABS: usize = MESH + 1;
+const TAB: usize = 129;
+const COLORS: [u32; TABS] = [
+    0xff736b, 0x55ddd8, 0xfac25b, 0x91ed81, 0xd398ff, 0x68a3ff, 0xf2f2f2,
+];
 const PAGE: usize = 20;
 type XY = [i32; 2];
 
@@ -253,8 +295,8 @@ impl Surface<'_> {
     }
 }
 fn center(e: &Entry) -> XY {
-    let [x, y, z, a, b, _] = e.bounds;
-    screen(x.midpoint(a), y.midpoint(b), z)
+    let [x, y, z, a, b, _] = e.bounds.map(|v| v as i16);
+    screen(x.midpoint(a) as u16, y.midpoint(b) as u16, z as u16)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -288,11 +330,20 @@ impl Picker {
             .collect()
     }
 }
+/// The map with its meshes over it, for the entries it was made from.
+struct Overlay {
+    entries: Vec<Entry>,
+    baked: Vec<meshes::Pixel>,
+    pixels: Vec<u32>,
+    missing: usize,
+}
 struct Studio {
+    overlay: Option<Overlay>,
+    plain: bool,
     picker: Option<Picker>,
     scene: Scene,
     clean: Option<Room>,
-    history: Vec<Room>,
+    history: Vec<(Room, Vec<Entry>)>,
     maps: Vec<(u16, Vec<u16>)>,
     thumbs: BTreeMap<u16, Vec<u32>>,
     names: BTreeMap<u16, String>,
@@ -321,6 +372,8 @@ impl Studio {
             .map(|(s, n)| (n, s))
             .collect();
         Self {
+            overlay: None,
+            plain: false,
             picker: None,
             clean: Some(scene.room.clone()),
             scene,
@@ -341,13 +394,70 @@ impl Studio {
         }
     }
     fn dirty(&self) -> bool {
-        self.clean.as_ref() != Some(&self.scene.room)
+        self.clean.as_ref() != Some(&self.scene.room) || self.scene.meshes != self.scene.mesh.saved
+    }
+    fn list(&self) -> &Vec<Entry> {
+        if self.layer == MESH {
+            &self.scene.meshes
+        } else {
+            &self.scene.room.layers[self.layer]
+        }
+    }
+    fn list_mut(&mut self) -> &mut Vec<Entry> {
+        if self.layer == MESH {
+            &mut self.scene.meshes
+        } else {
+            &mut self.scene.room.layers[self.layer]
+        }
+    }
+    fn name(&self) -> &'static str {
+        NAMES.get(self.layer).copied().unwrap_or("Meshes")
+    }
+    /// Height at which the pointer draws. New meshes stand on the main floor.
+    fn level(&self) -> u16 {
+        Some(&self.scene.meshes)
+            .filter(|_| self.layer == MESH)
+            .and_then(|l| l.iter().find(|e| e.value == meshes::FLOOR))
+            .map_or(self.scene.room.spawn[2], |e| e.bounds[5])
+    }
+    fn refresh_overlay(&mut self) {
+        let s = &self.scene;
+        if self.overlay.as_ref().is_some_and(|o| o.entries == s.meshes) {
+            return;
+        }
+        let baked = meshes::bake(&s.tiles.saved, &s.graphics, &s.meshes);
+        let blend = |(&under, over): (&u32, &[u8])| {
+            let [_, r, g, b] = under.to_be_bytes();
+            let a = over[3] as u32;
+            let mix = |u: u8, o: u8| ((u as u32 * (255 - a) + o as u32 * a) / 255) as u8;
+            u32::from_be_bytes([0, mix(r, over[0]), mix(g, over[1]), mix(b, over[2])])
+        };
+        self.overlay = Some(Overlay {
+            entries: s.meshes.clone(),
+            pixels: s
+                .pixels
+                .iter()
+                .zip(meshes::paint(&baked).chunks_exact(4))
+                .map(blend)
+                .collect(),
+            missing: baked
+                .iter()
+                .filter(|p| p.face == meshes::Face::Unknown)
+                .count(),
+            baked,
+        });
+    }
+    /// The entry whose mesh is at a point of the map's picture.
+    fn mesh_at(&self, [x, y]: XY) -> Option<usize> {
+        let p = &self.overlay.as_ref()?.baked[y as usize * W + x as usize];
+        (!matches!(p.face, meshes::Face::Empty | meshes::Face::Unknown)).then_some(p.entry)
     }
     fn checkpoint(&mut self) {
         if self.history.len() == 64 {
             self.history.remove(0);
         }
-        self.history.push(self.scene.room.clone());
+        let s = &self.scene;
+        self.history.push((s.room.clone(), s.meshes.clone()));
     }
     fn open(&mut self, g: &Game, id: u16) -> Result {
         if self.dirty() {
@@ -356,6 +466,7 @@ impl Studio {
         let scene = Scene::open(g, id)?;
         self.clean = Some(scene.room.clone());
         self.scene = scene;
+        self.overlay = None;
         self.history.clear();
         self.index = 0;
         self.node = 0;
@@ -391,6 +502,14 @@ impl Studio {
         if !blank {
             tiles.saved.clone_from(&self.scene.tiles.saved);
         }
+        let entries = if blank {
+            meshes::derive(vec![], vec![])
+        } else {
+            self.scene.meshes.clone()
+        };
+        self.scene.mesh = meshes::Document::open(&g.patches, id, entries)?;
+        self.scene.meshes.clone_from(&self.scene.mesh.saved);
+        self.overlay = None;
         self.scene.tiles = tiles;
         self.scene.room = room;
         self.clean = None;
@@ -405,6 +524,15 @@ impl Studio {
     }
     fn save(&mut self, g: &Game) -> Result {
         let s = &mut self.scene;
+        let new = self.clean.is_none();
+        // A clone does not have the boxes of its original to go back to.
+        if new || s.meshes != s.mesh.saved {
+            s.mesh.save(&s.meshes)?;
+            self.note = format!("Saved {:02X}.mesh.", s.mesh.id);
+            if self.clean.as_ref() == Some(&s.room) {
+                return Ok(());
+            }
+        }
         s.room.validate(g)?;
         if self.clean.is_none() && s.tiles.saved != s.tiles.base {
             s.tiles.save(&s.tiles.saved.clone())?;
@@ -416,7 +544,7 @@ impl Studio {
         Ok(())
     }
     fn entry(&self) -> Option<&Entry> {
-        self.scene.room.layers[self.layer].get(self.index)
+        self.list().get(self.index)
     }
     fn pick(&mut self, g: &Game, entrances: Option<&[u16]>) -> Result {
         let field = self
@@ -426,6 +554,12 @@ impl Studio {
             .0;
         let mut choices = vec![];
         match field {
+            "Kind" => choices.extend(
+                meshes::KINDS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (i.to_string(), (*name).into())),
+            ),
             "Object ID" => choices.extend(
                 self.names
                     .iter()
@@ -512,7 +646,10 @@ impl Studio {
         }
         let mut list = vec![];
         if let Some(e) = self.entry() {
-            if !matches!(self.layer, WALL | SIGHT) {
+            if self.layer == MESH {
+                list.push(("Kind", e.value.to_string()));
+                list.push(("All art", e.extra.to_string()));
+            } else if !matches!(self.layer, WALL | SIGHT) {
                 list.push((
                     ["", "Object ID", "Script ID", "Scene ID", "Node"][self.layer],
                     if self.layer == TALK {
@@ -536,7 +673,9 @@ impl Studio {
                 .iter()
                 .enumerate()
             {
-                if self.layer != OBJECT || i < 3 {
+                if self.layer == MESH {
+                    list.push((label, (e.bounds[i] as i16).to_string()));
+                } else if self.layer != OBJECT || i < 3 {
                     list.push((label, e.bounds[i].to_string()));
                 }
             }
@@ -561,11 +700,23 @@ impl Studio {
             u16::MAX
         } else if text {
             0
+        } else if self.layer == MESH && self.page == Page::Map && s.trim().starts_with('-') {
+            // Meshes may go on beyond the original's map.
+            s.trim().parse::<i16>().map_err(|_| "Invalid number")? as u16
         } else {
             u16::from_str_radix(s.trim(), if hex { 16 } else { 10 })
                 .map_err(|_| "Invalid number")?
         };
+        let fault = match name {
+            "Kind" => value as usize >= meshes::KINDS.len(),
+            "All art" => value > 1,
+            _ => false,
+        };
+        if fault {
+            return Err("Kind is 0 box, 1 floor or 2 card. All art is 0 or 1.".into());
+        }
         self.checkpoint();
+        let (index, field) = (self.index, self.field);
         let room = &mut self.scene.room;
         if self.page == Page::Graph {
             let n = &mut room.nodes[self.node];
@@ -583,19 +734,19 @@ impl Studio {
         } else if self.field >= fields.len() - 4 {
             room.spawn[self.field + 4 - fields.len()] = value;
         } else {
-            let e = &mut room.layers[self.layer][self.index];
+            let layer = self.layer;
+            let e = &mut self.list_mut()[index];
             match name {
                 "Door ID" if value == u16::MAX => e.extra = 0,
                 "Door ID" if value <= 0x7fff => e.extra = value | 0x8000,
                 "Door ID" => return Err("Invalid door destination".into()),
                 "Talk node" if value > 0x7fff => return Err("Invalid dialogue node".into()),
-                "Talk node" | "Entry only" => e.extra = value,
-                "Object ID" | "Script ID" | "Scene ID" | "Node" => e.value = value,
+                "Talk node" | "Entry only" | "All art" => e.extra = value,
+                "Kind" | "Object ID" | "Script ID" | "Scene ID" | "Node" => e.value = value,
                 _ => {
-                    let i =
-                        self.field + 4 + if self.layer == OBJECT { 3 } else { 6 } - fields.len();
+                    let i = field + 4 + if layer == OBJECT { 3 } else { 6 } - fields.len();
                     e.bounds[i] = value;
-                    if self.layer == OBJECT {
+                    if layer == OBJECT {
                         e.bounds[i + 3] = value;
                     }
                 }
@@ -605,55 +756,63 @@ impl Studio {
     }
     fn place(&mut self, start: XY, end: XY, moving: bool) {
         let mut e = self.entry().cloned().unwrap_or_default();
-        let z = if moving {
-            e.bounds[2]
-        } else {
-            self.scene.room.spawn[2]
-        };
+        let z = if moving { e.bounds[2] } else { self.level() };
         let [x, y] = ground(start, z);
         let [a, b] = ground(end, z);
         self.checkpoint();
-        let list = &mut self.scene.room.layers[self.layer];
-        if moving && self.index < list.len() {
+        let (layer, index, id) = (self.layer, self.index, self.scene.room.id);
+        let list = self.list_mut();
+        if moving && index < list.len() {
             let [cx, cy] = ground(center(&e), z);
             for (i, d) in [a as i32 - cx as i32, b as i32 - cy as i32]
                 .into_iter()
                 .enumerate()
             {
                 for k in [i, i + 3] {
-                    e.bounds[k] = (e.bounds[k] as i32 + d).clamp(0, 1023) as u16;
+                    e.bounds[k] = if layer == MESH {
+                        (e.bounds[k] as i16 as i32 + d).clamp(-512, 1535) as u16
+                    } else {
+                        (e.bounds[k] as i32 + d).clamp(0, 1023) as u16
+                    };
                 }
             }
-            list[self.index] = e;
+            list[index] = e;
         } else {
             if list.is_empty() {
-                e.value = match self.layer {
+                e.value = match layer {
                     OBJECT => 0,
                     SCRIPT => 0,
-                    EXIT => self.scene.room.id,
+                    EXIT => id,
                     TALK => 1,
                     _ => 0,
                 };
-                e.extra = u16::from(matches!(self.layer, SCRIPT | EXIT));
+                e.extra = u16::from(matches!(layer, SCRIPT | EXIT));
             }
-            let h = z.saturating_add(if matches!(self.layer, WALL | SIGHT) {
+            if layer == MESH {
+                (e.value, e.extra) = (meshes::BOX, 0);
+            }
+            let h = z.saturating_add(if matches!(layer, WALL | SIGHT | MESH) {
                 48
             } else {
                 12
             });
-            e.bounds = if self.layer == OBJECT {
+            e.bounds = if layer == OBJECT {
                 [a, b, z, a, b, z]
             } else {
                 [x.min(a), y.min(b), z, x.max(a), y.max(b), h]
             };
-            self.index = list.len();
+            let last = list.len();
             list.push(e);
+            self.index = last;
         }
         self.field = 0;
     }
 }
 impl Studio {
     fn draw(&mut self, g: &Game, s: &mut Surface, mouse: Option<XY>) {
+        if self.layer == MESH {
+            self.refresh_overlay()
+        }
         s.buf.fill(0x0b1321);
         s.rect(0, 0, WIDTH, 29, PANEL);
         let room = &self.scene.room;
@@ -790,28 +949,35 @@ impl Studio {
             }
             s.text(14,588,"Next node 0 ends. A nonzero cost requires payment. Script 0 has no effect. Blank replies are hidden.",DIM);
         } else {
-            for i in 0..6 {
+            for i in 0..TABS {
                 s.rect(
-                    8 + i * 148,
+                    8 + i * TAB,
                     33,
-                    144,
+                    TAB - 4,
                     23,
                     if self.layer == i { 0x304660 } else { PANEL },
                 );
                 s.text(
-                    16 + i * 148,
+                    14 + i * TAB,
                     40,
-                    &format!("{}    {}   ({})", i + 1, NAMES[i], room.layers[i].len()),
+                    &match NAMES.get(i) {
+                        Some(name) => format!("{}  {name}  ({})", i + 1, room.layers[i].len()),
+                        None => format!("{}  Meshes  ({})", i + 1, self.scene.meshes.len()),
+                    },
                     COLORS[i],
                 );
             }
             s.text(W + 12, 485, "Tab   Solo layer", DIM);
-            for (j, row) in self.scene.pixels.chunks_exact(W).enumerate() {
+            let map = match &self.overlay {
+                Some(o) if self.layer == MESH && !self.plain => &o.pixels,
+                _ => &self.scene.pixels,
+            };
+            for (j, row) in map.chunks_exact(W).enumerate() {
                 let at = (j + Y as usize) * WIDTH;
                 s.buf[at..at + W].copy_from_slice(row);
             }
             for (i, list) in room.layers.iter().enumerate() {
-                if self.solo && self.layer != i {
+                if self.layer == MESH || self.solo && self.layer != i {
                     continue;
                 }
                 for e in list {
@@ -824,6 +990,7 @@ impl Studio {
             let [x, y, z, _] = room.spawn;
             s.pin(screen(x, y, z), GOLD, 12);
             if let Some(p) = mouse {
+                let z = self.level();
                 let [a, b] = ground(p, z);
                 s.text(W + 14, 516, &format!("Pointer    {a}    {b}    {z}"), CYAN);
                 if let Some((start, moving)) = self.drag {
@@ -851,9 +1018,9 @@ impl Studio {
         } else {
             format!(
                 "{}    {} / {}",
-                NAMES[self.layer],
+                self.name(),
                 self.entry().map_or(0, |_| self.index + 1),
-                room.layers[self.layer].len()
+                self.list().len()
             )
         };
         s.text(W + 12, 44, &title, CYAN);
@@ -869,6 +1036,26 @@ impl Studio {
                     .map_or("Unknown object", String::as_str),
                 GOLD,
             );
+        }
+        if !graph && self.layer == MESH {
+            let kind = self
+                .entry()
+                .and_then(|e| meshes::KINDS.get(e.value as usize));
+            s.text(W + 12, 63, kind.unwrap_or(&""), GOLD);
+            let missing = self.overlay.as_ref().map_or(0, |o| o.missing);
+            let from = if self.scene.mesh.derived {
+                "Derived from the original"
+            } else {
+                "From the mesh file"
+            };
+            s.text(W + 12, 535, from, DIM);
+            s.text(
+                W + 12,
+                552,
+                &format!("Pixels without a mesh   {missing}"),
+                DIM,
+            );
+            s.text(W + 12, 569, "M   Show or hide overlay", DIM);
         }
         for (i, (label, value)) in self.fields().into_iter().enumerate() {
             let y = 84 + i * 27;
@@ -1040,13 +1227,13 @@ impl Studio {
         if ctrl && (hit(Key::Z) || hit(Key::R)) {
             if hit(Key::R) {
                 self.scene.room = self.clean.clone().ok_or("Shift Esc discards a new room")?;
+                self.scene.meshes.clone_from(&self.scene.mesh.saved);
                 self.history.clear();
-            } else if let Some(room) = self.history.pop() {
+            } else if let Some((room, meshes)) = self.history.pop() {
                 self.scene.room = room;
+                self.scene.meshes = meshes;
             }
-            self.index = self
-                .index
-                .min(self.scene.room.layers[self.layer].len().saturating_sub(1));
+            self.index = self.index.min(self.list().len().saturating_sub(1));
             self.node = self.node.min(self.scene.room.nodes.len().saturating_sub(1));
             self.field = 0;
             self.note.clear();
@@ -1194,6 +1381,7 @@ impl Studio {
             )?;
             self.thumbs.remove(&s.tiles.id);
             s.redraw(g);
+            self.overlay = None;
             self.note = "Tile editor closed. F5 reloads saved changes in play.".into();
         }
         if (hit(Key::PageUp) || hit(Key::PageDown))
@@ -1211,6 +1399,9 @@ impl Studio {
         if hit(Key::Tab) {
             self.solo = !self.solo;
         }
+        if hit(Key::M) && self.layer == MESH {
+            self.plain = !self.plain;
+        }
         for (i, k) in [
             Key::Key1,
             Key::Key2,
@@ -1218,6 +1409,7 @@ impl Studio {
             Key::Key4,
             Key::Key5,
             Key::Key6,
+            Key::Key7,
         ]
         .into_iter()
         .enumerate()
@@ -1226,7 +1418,7 @@ impl Studio {
                 || click
                     && pos.is_some_and(|[x, y]| {
                         (-27..-4).contains(&y)
-                            && (8 + 148 * i as i32..152 + 148 * i as i32).contains(&x)
+                            && (0..TAB as i32 - 4).contains(&(x - 8 - (TAB * i) as i32))
                     })
             {
                 self.layer = i;
@@ -1237,12 +1429,13 @@ impl Studio {
             }
         }
         if hit(Key::Left) || hit(Key::Right) {
-            self.index = cycle(self.index, self.scene.room.layers[self.layer].len());
+            self.index = cycle(self.index, self.list().len());
             self.field = 0;
         }
         if hit(Key::Delete) && self.entry().is_some() {
             self.checkpoint();
-            self.scene.room.layers[self.layer].remove(self.index);
+            let index = self.index;
+            self.list_mut().remove(index);
             self.index = self.index.saturating_sub(1);
             self.field = 0;
         }
@@ -1252,14 +1445,15 @@ impl Studio {
                 let spawn = &mut self.scene.room.spawn;
                 [spawn[0], spawn[1]] = ground(point, spawn[2]);
             } else if click {
-                if let Some((i, _)) = self.scene.room.layers[self.layer]
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, e)| {
+                let nearest = || {
+                    let distance = |e: &Entry| {
                         let [x, y] = center(e);
                         (x - point[0]).abs() + (y - point[1]).abs()
-                    })
-                {
+                    };
+                    (0..self.list().len()).min_by_key(|&i| distance(&self.list()[i]))
+                };
+                let shown = (self.layer == MESH).then(|| self.mesh_at(point)).flatten();
+                if let Some(i) = shown.or_else(nearest) {
                     self.index = i;
                     self.field = 0;
                     self.drag = Some((point, true));
@@ -1332,4 +1526,59 @@ pub(crate) fn run(g: &mut Game) -> Result<Option<u16>> {
             .map_err(|e| e.to_string())?;
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MESH_CAPTURE=001,002 stores the editor's picture of these scenes.
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn meshes_cover_the_morgue_street() {
+        let mut game = crate::test_game(99999);
+        game.levels = Some("assets/levels".into());
+        let mut studio = Studio::new(&game, Scene::open(&game, 1).unwrap());
+        studio.layer = MESH;
+        let mut surface = Surface {
+            font: game.host.font.as_ref().unwrap(),
+            buf: vec![0; WIDTH * HIGH],
+        };
+        studio.draw(&game, &mut surface, None);
+        let o = studio.overlay.as_ref().unwrap();
+        assert!(!studio.scene.mesh.derived);
+        assert_eq!(o.missing, 0);
+        // Points on the morgue, the shop opposite, the fountain and the road.
+        for (at, face) in [
+            ([648, 300, 100], meshes::Face::Right),
+            ([500, 622, 150], meshes::Face::Left),
+            ([444, 388, 100], meshes::Face::Card),
+            ([560, 560, 64], meshes::Face::Top),
+        ] {
+            let [x, y] = screen(at[0], at[1], at[2]);
+            assert_eq!(o.baked[y as usize * W + x as usize].face, face, "{at:?}");
+        }
+        // The corridor to it has no file. Its walls come from the original.
+        let hall = Scene::open(&game, 0x1f).unwrap();
+        assert!(hall.mesh.derived);
+        let baked = meshes::bake(&hall.tiles.saved, &hall.graphics, &hall.meshes);
+        let count = |face| baked.iter().filter(|p| p.face == face).count();
+        assert!(count(meshes::Face::Left) > 10_000);
+        assert!(count(meshes::Face::Unknown) < 100);
+        for id in std::env::var("MESH_CAPTURE")
+            .iter()
+            .flat_map(|v| v.split(','))
+        {
+            let id = u16::from_str_radix(id, 16).unwrap();
+            studio.scene = Scene::open(&game, id).unwrap();
+            studio.overlay = None;
+            studio.draw(&game, &mut surface, None);
+            let mut data = format!("P6\n{WIDTH} {HIGH}\n255\n").into_bytes();
+            for p in &surface.buf {
+                data.extend_from_slice(&p.to_be_bytes()[1..])
+            }
+            fs::create_dir_all("target/frames").unwrap();
+            fs::write(format!("target/frames/mesh-{id:03X}.ppm"), data).unwrap();
+        }
+    }
 }

@@ -194,7 +194,7 @@ Save any tile edits, then press **F4** in the tile editor. The gold cross marks 
 |---|---|
 | B, Left / Right, click | Browse pages of maps and open a thumbnail. Page Up / Page Down on the map cycles its entrances. |
 | N / C, T | Create a blank map or clone the current one. IDs start at hex `200`. Save with Ctrl+S before pressing T to paint it. |
-| 1 through 6, Tab | Choose Collision, Objects, Triggers, Exits, Dialogue or Shot cover. Tab isolates a layer. |
+| 1 through 7, Tab | Choose Collision, Objects, Triggers, Exits, Dialogue, Shot cover or [Meshes](#surface-meshes). Tab isolates a layer. |
 | Right-drag | Draw a box between opposite ground corners. On Objects, place a copy of the selection. |
 | Left-click or drag, Shift + click | Select or move an entry, or move the starting position. Left / Right cycles entries. |
 | Up / Down, Enter, Shift+Enter | Choose a field, replace its value or edit the existing value. Enter accepts and Esc cancels. |
@@ -229,12 +229,28 @@ Enter object, script and scene IDs in hexadecimal without a `0x` prefix. Coordin
 
 Press **G** to return to the map. Draw a zone on layer **5** and set **Node** to the starting node, or select an object on layer **2** and set **Talk node**. An object can have a door link or a talk node. Assigning one replaces the other. Save and press **F5** to test both replies.
 
+### Surface meshes
+
+Meshes describe the floors and walls behind a map's picture, as a basis for lighting. They do not change the game yet. Press **7** in the world editor to see them over the map, and **M** to compare with the plain picture. For the same overlay in play, turn on **F2 → Cheats → Show surface meshes**. It takes the place of a mod's scene effect and needs GPU rendering.
+
+| Color | Surface |
+|---|---|
+| Green | Floors, roofs and other tops |
+| Blue / orange | Walls that face the lower right / lower left |
+| Yellow | Upright cards that face the viewer |
+| Cyan, only in play | The card of a character or object, with a line where it stands |
+| Pink checkers | A picture without a mesh |
+
+Lines are 32 units apart on the ground and 16 upward. Maps start with meshes derived from the original scenery. Saving writes all of them to a `.mesh` file in the patch folder, which then replaces the derived ones on every entrance of that map.
+
+Right-drag to add a box on the main floor, click a surface to select its mesh, and set the bounds in the panel. Bounds may be negative in the margins of the map. **Kind** is `0` for a box, `1` for a floor at **Max Z** or `2` for a card. Boxes and cards take upright art and floors take flat art, so pavement stays visible through a fence. Set **All art** to `1` if a mesh should take both.
+
 ## Where things are
 
 | Folder in `src` | Contents |
 |---|---|
 | `extract` | Taking the assets out of the ROM, and turning its scripts into Lua |
-| `assets` | Reading the extracted files, text, maps, tile patches and edited rooms |
+| `assets` | Reading the extracted files, text, maps, tile patches, surface meshes and edited rooms |
 | `state` | Everything the game remembers: actors, tasks, windows, party, story, objects, saved games |
 | `scripts` | The Lua behavior scripts, the scheduler they run on and the services they call |
 | `scene` | A place and the actors in it: loading, map, movement, collision, sight, animation, sprites |

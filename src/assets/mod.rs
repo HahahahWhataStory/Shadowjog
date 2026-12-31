@@ -2,6 +2,7 @@
 //! table and counts from its start. Assets also refer to each other, by a bank
 //! and a place in it. A `Place` stands for either.
 pub(crate) mod levels;
+pub(crate) mod meshes;
 mod names;
 pub(crate) mod patches;
 pub(crate) mod text;

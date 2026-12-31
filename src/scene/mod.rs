@@ -333,12 +333,33 @@ impl Game<'_> {
         }
         Ok(())
     }
-    pub(crate) fn build_boxes(&mut self) -> Result {
+    fn clear_boxes(&mut self) -> Result {
         self.set(LINKS, 0);
         for p in (0..0x200).step_by(2) {
             self.set(Field::SceneryCell(p), END)
         }
-        self.drawing_time(24_000)?;
+        self.drawing_time(24_000)
+    }
+    /// Boxes of the scenery on the map just loaded, without those that only
+    /// keep the player inside of a scene. Leaves the lists of the scene unset.
+    pub(crate) fn map_boxes(&mut self) -> Result<Vec<[u16; 6]>> {
+        let shapes = self.get(Field::Shapes(0));
+        self.clear_boxes()?;
+        let mut end = BoxId(0);
+        for _ in 0..2 {
+            self.shape_boxes(&mut end)?
+        }
+        self.set(Field::Shapes(0), shapes);
+        let mut boxes = vec![];
+        let mut b = BoxId(0);
+        while b != end {
+            boxes.push(BOUNDS.map(|bound| b.get(self, bound)));
+            b = b.next()
+        }
+        Ok(boxes)
+    }
+    pub(crate) fn build_boxes(&mut self) -> Result {
+        self.clear_boxes()?;
         let mut b = BoxId(0);
         for _ in 0..2 {
             self.shape_boxes(&mut b)?

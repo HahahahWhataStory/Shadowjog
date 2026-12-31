@@ -72,14 +72,16 @@ enum Cheat {
     Ghost,
     Fast,
     Info,
+    Meshes,
 }
-const CHEATS: [(Cheat, &str); 6] = [
+const CHEATS: [(Cheat, &str); 7] = [
     (Cheat::Invincible, "Party cannot be hurt"),
     (Cheat::OneHit, "Enemies fall in one hit"),
     (Cheat::FreeMagic, "Spells cost nothing"),
     (Cheat::Ghost, "Walk through walls"),
     (Cheat::Fast, "Walk twice as fast"),
     (Cheat::Info, "Position in window title"),
+    (Cheat::Meshes, "Show surface meshes"),
 ];
 
 #[derive(Default)]
@@ -90,6 +92,7 @@ pub(crate) struct Debug {
     pub ghost: bool,
     pub fast: bool,
     pub info: bool,
+    pub meshes: bool,
     /// A saved game in memory, apart from the two slots.
     point: Option<Box<[u8; PAYLOAD]>>,
     /// What the last command did, shown in the menu's first line.
@@ -111,6 +114,7 @@ impl Debug {
             Cheat::Ghost => &mut self.ghost,
             Cheat::Fast => &mut self.fast,
             Cheat::Info => &mut self.info,
+            Cheat::Meshes => &mut self.meshes,
         }
     }
     fn done(&self) -> bool {
@@ -340,6 +344,10 @@ impl Game<'_> {
             self.mark(&format!("Debug: {name}: {on}"));
             if matches!(cheat, Cheat::Info) {
                 self.host.title(None)
+            }
+            if matches!(cheat, Cheat::Meshes) {
+                // Whatever is on takes the place of the last effect.
+                self.devices.change_map(|m| m.effect = None)
             }
         }
     }

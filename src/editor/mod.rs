@@ -812,7 +812,10 @@ impl Game<'_> {
             let camera = view.camera;
             self.refresh_tiles(map, camera)?;
         }
-        if studio { studio::run(self) } else { Ok(None) }
+        let result = if studio { studio::run(self) } else { Ok(None) };
+        // The mesh overlay shows the edits when it is made anew.
+        self.devices.change_map(|m| m.effect = None);
+        result
     }
     fn refresh_tiles(&mut self, map: Vec<u16>, camera: [i32; 2]) -> Result {
         self.install_map(&map)?;

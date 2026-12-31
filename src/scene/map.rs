@@ -7,6 +7,7 @@ use crate::assets::{Asset, Place};
 use crate::devices::picture::TileSources;
 use crate::state::Field;
 use crate::state::tables::*;
+use std::collections::BTreeSet;
 
 const NONE: u16 = 0xffff;
 /// Steps to the next block, along a row and to the one below.
@@ -26,6 +27,12 @@ struct Part {
     mirror: u16,
     palette: u16,
     priority: u16,
+}
+
+/// Bounds of scenery without boxes, near corner first.
+pub(crate) struct Boxless {
+    pub upright: bool,
+    pub bounds: [u16; 6],
 }
 
 impl Game<'_> {
@@ -117,6 +124,139 @@ impl Game<'_> {
             self.drawing_time(500)?
         }
         Ok(())
+    }
+    /// The graphics in the ground of the map just loaded, for the editor. Lays
+    /// the ground again, over whatever has taken its place in memory.
+    pub(crate) fn ground_graphics(&mut self) -> Result<BTreeSet<u16>> {
+        let set = 2 * MAP_SOURCE.get(self, 2) as u32;
+        let blocks = Asset::SceneryData + self.data16(Asset::GroundTiles + set) as u32;
+        self.lay_ground(&mut 3)?;
+        let used: BTreeSet<_> = (0..0xbc0)
+            .step_by(2)
+            .filter(|x| x & 0x40 == 0)
+            .map(|x| GROUND.word(self, 0x400 + x))
+            .filter(|&block| block != 0)
+            .collect();
+        Ok(used
+            .into_iter()
+            .flat_map(|block| (0..8).map(move |i| (block, i)))
+            .map(|(block, i)| self.data16(blocks + block.wrapping_shl(4) as u32 + 2 * i) & 0x3fff)
+            .filter(|&tile| tile != 0)
+            .collect())
+    }
+    /// Scenery on the map just loaded that has no boxes, for the editor. A
+    /// picture with a depth for each column stands upright, such as an upper
+    /// wall. One with a depth for each tile lies flat, such as pavement or a
+    /// roof. Also gives the graphics of all that is flat, without the ground.
+    pub(crate) fn boxless_shapes(&mut self) -> Result<(Vec<Boxless>, BTreeSet<u16>)> {
+        let (mut found, mut flat) = (vec![], BTreeSet::new());
+        let mut p = self.get(Field::Shapes(0)) as u32;
+        for _ in 0..2 {
+            let count = MAP_SOURCE.get(self, p);
+            p += 1;
+            for _ in 0..count {
+                let shape = MAP_SOURCE.word(self, p);
+                let near = |i| MAP_SOURCE.at(p + i);
+                let high = |bit: u16| if shape & bit != 0 { -256 } else { 0 };
+                let z = near(2).get(self, 0) as i8 as i32 * 8;
+                let x = (near(3).get(self, 0) as i32 + high(0x2000)) * 4;
+                let y = (near(4).get(self, 0) as i32 + high(0x4000)) * 4;
+                p += 5;
+                let data = Asset::ShapeData
+                    + self.data16(Asset::Shapes + ((shape << 1) & 0x3fff) as u32) as u32;
+                if self.data8(data + 7) != 0 {
+                    continue;
+                }
+                // Rows and columns as in paint_shapes, in tiles of the map.
+                let mirror = shape & 0x8000 != 0;
+                let offset = self.data16(data + if mirror { 3 } else { 1 });
+                let depth = (x + y) >> 1;
+                let row = ((768 - depth - z) >> 3) + (offset as i8 as i32 >> 1);
+                let column = ((y - x + 384) >> 3) + ((offset as i16 as i32 + 128) >> 8);
+                let depth = depth + self.data16(data + 5) as i16 as i32;
+                for i in 0..self.data8(data) as u32 {
+                    let q = data + 8 + 5 * i;
+                    let picture = self.data16(q);
+                    let [down, right, shift] = [2, 3, 4].map(|i| self.data8(q + i) as i32);
+                    let side = if mirror { -1 } else { 1 };
+                    let at = [column + side * right, row + down / 2];
+                    let turn = if (picture & 0x8000 != 0) ^ mirror {
+                        -1
+                    } else {
+                        1
+                    };
+                    let part = self.boxless_part(picture, at, turn, depth + shift, z, &mut flat);
+                    found.extend(part)
+                }
+            }
+        }
+        Ok((found, flat))
+    }
+    /// The bounds of one picture. `turn` is the direction of its columns.
+    fn boxless_part(
+        &mut self,
+        picture: u16,
+        [column, row]: [i32; 2],
+        turn: i32,
+        depth: i32,
+        level: i32,
+        flat: &mut BTreeSet<u16>,
+    ) -> Option<Boxless> {
+        let data = self.follow(Asset::Pictures + (picture.wrapping_mul(3) & 0x7fff) as u32);
+        let size = self.data8(data) as i32;
+        let upright = self.data8(data + 1) & 0x80 != 0;
+        let mut p = data + 2;
+        let mut points: Vec<[i32; 3]> = vec![];
+        for i in 0..=size & 15 {
+            let mut own = depth;
+            for j in 0..=size >> 4 {
+                if !upright || j == 0 {
+                    own = depth + self.data8(p) as i32;
+                    p += 1
+                }
+                let tile = self.data16(p);
+                p += 2;
+                if tile == 0 {
+                    continue;
+                }
+                if !upright {
+                    flat.insert(tile & 0x3fff);
+                }
+                // On a line of sight, y - x is constant. An upright column has the
+                // depth of its middle.
+                let edges: &[i32] = if upright { &[4] } else { &[0, 8] };
+                for edge in edges {
+                    let across = 8 * (column + turn * i) + edge - 384;
+                    for up in [768 - 8 * (row + j), 760 - 8 * (row + j)] {
+                        let (sum, z) = if upright {
+                            (2 * own, up - own)
+                        } else {
+                            (2 * (up - level), level)
+                        };
+                        points.push([(sum - across) / 2, (sum + across) / 2, z])
+                    }
+                }
+            }
+        }
+        let bound = |i: usize| {
+            let values = || points.iter().map(move |p| p[i]);
+            Some([values().min()?, values().max()?])
+        };
+        let [mut x, mut y, z] = [bound(0)?, bound(1)?, bound(2)?];
+        if upright {
+            // A wall runs along one axis. Add the outer halves of its end columns.
+            if x[1] - x[0] > y[1] - y[0] {
+                x = [x[0] - 4, x[1] + 4]
+            } else if y[1] - y[0] > x[1] - x[0] {
+                y = [y[0] - 4, y[1] + 4]
+            }
+        }
+        // The last unit counts, as in the boxes.
+        let last = |[low, high]: [i32; 2]| (high - 1).max(low);
+        Some(Boxless {
+            upright,
+            bounds: [x[0], y[0], z[0], last(x), last(y), z[1]].map(|v| v as u16),
+        })
     }
     /// Edges and corners around a field have the numbers that
     /// follow that of its middle.

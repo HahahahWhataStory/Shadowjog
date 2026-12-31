@@ -1331,6 +1331,8 @@ mod tests {
             true,
         )
         .unwrap();
+        r.compile("meshes", include_str!("meshes.wgsl"), true)
+            .unwrap();
     }
     #[test]
     fn wet_ground_reflects_offscreen_actors_but_not_ui() {
