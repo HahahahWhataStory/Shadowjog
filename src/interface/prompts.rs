@@ -2,10 +2,15 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::Asset;
+use crate::host::Fix;
 use crate::interface::windows::{ListMode, Style, Words};
 use crate::scripts::dispatch::Service;
 use crate::state::tables::{KEYWORD_LIST, MENU_COUNTS, MENU_LABELS};
 use crate::state::{Attribute, Field};
+
+/// From this rank on, every gun always hits, also a target behind cover. The
+/// original sells ranks up to 16 that do nothing more.
+const FIREARMS_CAP: u16 = 9;
 
 impl Game<'_> {
     /// Choose a topic to ask about in a conversation, by its place in the list
@@ -132,7 +137,7 @@ impl Game<'_> {
                         .map(|i| Attribute::ALL[i])
                         .ok_or("invalid upgrade attribute")?;
                     let level = self.attribute(attr);
-                    let cap = self.rom.u16(table + 4 * n + 2 * i);
+                    let cap = self.rank_cap(attr, self.rom.u16(table + 4 * n + 2 * i));
                     if level == 0 || level as u16 >= cap {
                         continue;
                     }
@@ -174,6 +179,14 @@ impl Game<'_> {
         self.refresh_player(Service::Heal, 255)?;
         self.refresh_player(Service::RestoreMagic, 255)
     }
+    /// The highest rank for sale. Whoever has a higher one keeps it.
+    fn rank_cap(&self, attr: Attribute, original: u16) -> u16 {
+        if attr == Attribute::Firearms && self.host.settings.fixes(Fix::Firearms) {
+            original.min(FIREARMS_CAP)
+        } else {
+            original
+        }
+    }
     fn buy_rank(&mut self, attr: Attribute, level: u8) -> bool {
         let Some(left) = self.get(Field::Karma(0)).checked_sub(level as u16 * 8) else {
             return false;
@@ -188,5 +201,23 @@ impl Game<'_> {
         self.set(Field::Argument(2), amount);
         self.actor_service(entry)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn useless_firearms_ranks_are_not_sold() {
+        let mut g = crate::test_game(usize::MAX);
+        g.host.settings.fixes.fill(true);
+        g.host.settings.fixes[Fix::Firearms as usize] = false;
+        assert_eq!(g.rank_cap(Attribute::Firearms, 16), 16);
+        g.host.settings.fixes = Default::default();
+        g.host.settings.fixes[Fix::Firearms as usize] = true;
+        assert_eq!(g.rank_cap(Attribute::Firearms, 16), FIREARMS_CAP);
+        assert_eq!(g.rank_cap(Attribute::Body, 20), 20);
     }
 }

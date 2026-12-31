@@ -3,6 +3,7 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::Asset;
+use crate::host::Fix;
 use crate::host::input::Rumble;
 use crate::scripts::dispatch::Service;
 use crate::state::roster::{Member, Sheet, Stat};
@@ -20,6 +21,10 @@ const FIGHTING: Field = WORK[5];
 const OUTCOME: Field = WORK[6];
 const SOURCE: Field = WORK[7];
 const NONE: u16 = 0xffff;
+/// Both records of Drake as the dragon that fights.
+const DRAKES: [u16; 2] = [0x1474, 0x147b];
+/// What Professor Pushkin has to be asked about.
+const HEAD_COMPUTER: u8 = 0x14;
 
 impl Game<'_> {
     // The original uses the previous seed and the number of the frame for both
@@ -549,6 +554,13 @@ impl Game<'_> {
             }
             Service::EndCombat => {
                 self.leave_combat(actor)?;
+                // His script only gets here when he is dead. Without the keyword
+                // there is no way on from Professor Pushkin.
+                if self.host.settings.fixes(Fix::HeadComputer)
+                    && DRAKES.contains(&self.get(Field::Item(a)))
+                {
+                    self.learn(HEAD_COMPUTER)?
+                }
                 None
             }
             Service::NextEnemy => {
@@ -609,5 +621,66 @@ impl Game<'_> {
         }
         self.spend(160)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::play::controls::tests::club;
+
+    fn actor(g: &mut Game, object: u16) -> Option<u32> {
+        (0..88)
+            .step_by(2)
+            .find(|&a| g.get(Field::Kind(a)) < 0x8000 && g.get(Field::Item(a)) == object)
+    }
+    /// Go to a scene late in the story and let it start. The other fixes are the
+    /// opposite of this one.
+    fn visit(scene: u16, fix: Fix, fixed: bool) -> Game<'static> {
+        let mut g = club();
+        g.host.settings.fixes.fill(!fixed);
+        g.host.settings.fixes[fix as usize] = fixed;
+        g.debug.invincible = true;
+        g.set(Field::StoryPhase(0), 16);
+        g.load_scene(scene).unwrap();
+        let now = g.host.time();
+        while g.host.time() < now + 200 {
+            g.tick().unwrap();
+        }
+        g
+    }
+
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn dead_drake_teaches_the_head_computer() {
+        for fixed in [false, true] {
+            let mut g = visit(0x121, Fix::HeadComputer, fixed);
+            assert!(actor(&mut g, DRAKES[0]).is_some());
+            assert!(!g.knows(HEAD_COMPUTER));
+            // He is not alone.
+            assert_eq!(g.defeat_enemies(), Ok(2));
+            let now = g.host.time();
+            while g.get(Field::Scene(0)) != 0x38 {
+                assert!(g.host.time() < now + 2000, "Drake is still there");
+                g.tick().unwrap();
+            }
+            assert_eq!(g.knows(HEAD_COMPUTER), fixed);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn dark_blade_sells_the_vest() {
+        const BUY_EVENT: u16 = 0x20;
+        for fixed in [false, true] {
+            let mut g = visit(0x17c, Fix::Vest, fixed);
+            let case = actor(&mut g, 0x104c).expect("no case with the vest");
+            let mut task = g.get(Field::ActorTask(case));
+            while g.get(Field::Status(task as u32)) >= 0x8000 {
+                task = g.get(Field::Prev(task as u32))
+            }
+            let waits = g.get(Field::Status(task as u32));
+            assert_eq!(waits & BUY_EVENT != 0, fixed, "{waits:04X}");
+        }
     }
 }

@@ -2,6 +2,7 @@
 //! directory. The four active party positions have a different lifetime.
 use crate::Game;
 use crate::assets::{Asset, Place};
+use crate::host::Fix;
 use crate::state::save::Slot;
 use crate::state::{Attribute, Field, State};
 
@@ -213,8 +214,11 @@ impl Game<'_> {
         }
     }
     pub(crate) fn unequip(&mut self, object: u16) {
-        // The first iteration actually tests the first bytes of the magic table.
-        for i in (0..=MEMBERS as u32).rev() {
+        let fixed = self.host.settings.fixes(Fix::DefaultWeapons);
+        // The original's first iteration actually tests the first bytes of the
+        // magic table, for which there is no default equipment.
+        let count = MEMBERS as u32 + u32::from(!fixed);
+        for i in (0..count).rev() {
             let member = Member(i * 2);
             let default = DEFAULTS + 8 * i;
             if member.get(self, Armor) == object {
@@ -226,11 +230,46 @@ impl Game<'_> {
             if member.get(self, Weapon) == object {
                 // The original accidentally repeats the weapon ID over the stats.
                 let id = self.data16(default + 3);
+                let stats = if fixed {
+                    [5, 6, 7].map(|at| self.data8(default + at) as u16)
+                } else {
+                    [id, id >> 8, id]
+                };
                 member.set(self, Weapon, id);
-                member.set(self, Kind, id);
-                member.set(self, Power, id >> 8);
-                member.set(self, Aim, id);
+                for (stat, v) in [Kind, Power, Aim].into_iter().zip(stats) {
+                    member.set(self, stat, v)
+                }
                 return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs ROM assets"]
+    fn default_weapons_get_their_stats_back() {
+        let mut g = crate::test_game(usize::MAX);
+        for fixed in [false, true] {
+            g.host.settings.fixes.fill(!fixed);
+            g.host.settings.fixes[Fix::DefaultWeapons as usize] = fixed;
+            for i in 0..MEMBERS as u32 {
+                g.reset_roster();
+                let member = Member(2 * i);
+                let stats = [Weapon, Kind, Power, Aim];
+                let before = stats.map(|stat| member.get(&mut g, stat));
+                // Any weapon that nobody has at first.
+                let other = 0x1b5f;
+                for (stat, v) in stats.into_iter().zip([other, 0, 20, 6]) {
+                    member.set(&mut g, stat, v)
+                }
+                g.unequip(other);
+                let after = stats.map(|stat| member.get(&mut g, stat));
+                assert_eq!(after[0], before[0]);
+                assert_eq!(after == before, fixed, "member {i}: {after:?}");
             }
         }
     }

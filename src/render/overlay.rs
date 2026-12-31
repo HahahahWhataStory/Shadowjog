@@ -11,11 +11,14 @@ const PAPER: [u8; 4] = [0, 0, 41, 255];
 const EDGE: [u8; 4] = [82, 82, 255, 255];
 const LINE: usize = 9;
 const BORDER: usize = 3;
+const TOP: usize = BORDER + 5;
 const WIDTH: usize = 208;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
     Settings,
+    Enhancements,
+    BugFixes,
     Keyboard,
     Gamepad,
     Mouse,
@@ -28,6 +31,22 @@ pub struct Menu {
     pub row: usize,
     /// The result of the last choice, in place of the help.
     pub note: String,
+}
+
+impl Menu {
+    /// Leave space before the gamepad controls, keyboard and mouse controls,
+    /// and Back. The gaps are outside the clickable rows.
+    fn row_y(&self, row: usize) -> usize {
+        let gaps = match self.page {
+            Page::Settings => [4, 8, 11].partition_point(|&start| start <= row),
+            _ => 0,
+        };
+        TOP + LINE * (row + 2) + 5 * gaps
+    }
+
+    fn height(&self, shown: usize) -> usize {
+        self.row_y(shown) + 2 * LINE + TOP
+    }
 }
 /// The letters of the original.
 pub struct Font {
@@ -110,11 +129,11 @@ pub fn hit(
     wide: bool,
     gpu: bool,
     count: usize,
-    row: usize,
+    menu: &Menu,
 ) -> Option<usize> {
     let (mx, my) = mouse?;
     let shown = count.min(ROWS);
-    let height = 2 * (BORDER + 5) + LINE * (shown + 4);
+    let height = menu.height(shown);
     let (w, h) = (w as f32, h as f32);
     let columns = crate::devices::picture::display_width(wide);
     let mut scale = (w / columns).min(h / HEIGHT as f32);
@@ -133,21 +152,19 @@ pub fn hit(
     if !(0.0..WIDTH as f32).contains(&x) || y < 0. {
         return None;
     }
-    let i = (y as usize).checked_sub(BORDER + 5 + 2 * LINE)? / LINE;
-    (i < shown).then_some((row + 1).saturating_sub(ROWS) + i)
+    let i = (0..shown).find(|&i| {
+        let top = menu.row_y(i);
+        (top..top + LINE).contains(&(y as usize))
+    })?;
+    Some((menu.row + 1).saturating_sub(ROWS) + i)
 }
 
 /// Rows have a name and a value. Of a long list, only a part is shown.
-pub fn paint(
-    font: &Font,
-    title: &str,
-    rows: &[(String, String)],
-    chosen: usize,
-    note: &str,
-) -> Image {
+pub fn paint(font: &Font, menu: &Menu, rows: &[(String, String)], note: &str) -> Image {
+    let chosen = menu.row;
     let first = (chosen + 1).saturating_sub(ROWS);
     let shown = rows.len().min(ROWS);
-    let height = 2 * (BORDER + 5) + LINE * (shown + 4);
+    let height = menu.height(shown);
     debug_assert!(height <= HEIGHT);
     let mut image = Image {
         width: WIDTH,
@@ -157,15 +174,15 @@ pub fn paint(
     image.fill(1, INK);
     image.fill(2, EDGE);
     image.fill(BORDER, PAPER);
-    let (left, top) = (BORDER + 7, BORDER + 5);
-    image.write(font, left, top, title, FAINT);
+    let left = BORDER + 7;
+    image.write(font, left, TOP, menu.page.title(), FAINT);
     if rows.len() > ROWS {
         let place = format!("{}/{}", chosen + 1, rows.len());
         let x = WIDTH - left - font.width(&place);
-        image.write(font, x, top, &place, FAINT)
+        image.write(font, x, TOP, &place, FAINT)
     }
     for (i, (name, value)) in rows.iter().enumerate().skip(first).take(ROWS) {
-        let y = top + LINE * (i - first + 2);
+        let y = menu.row_y(i - first);
         if i == chosen {
             for x in 0..4 {
                 for dy in x..7 - x {
@@ -177,13 +194,39 @@ pub fn paint(
         let x = WIDTH - left - font.width(value);
         image.write(font, x, y, value, INK)
     }
-    image.write(font, left, top + LINE * (shown + 3), note, FAINT);
+    image.write(font, left, menu.row_y(shown) + LINE, note, FAINT);
     image
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_clicks_skip_the_gaps() {
+        let menu = Menu {
+            page: Page::Settings,
+            row: 0,
+            note: String::new(),
+        };
+        let top = (HEIGHT - menu.height(12)) / 2;
+        let click = |y: usize| {
+            hit(
+                (256, HEIGHT),
+                Some((128., (top + y) as f32)),
+                false,
+                true,
+                12,
+                &menu,
+            )
+        };
+        for i in 0..12 {
+            assert_eq!(click(menu.row_y(i) + LINE / 2), Some(i));
+        }
+        for i in [4, 8, 11] {
+            assert_eq!(click(menu.row_y(i) - 1), None);
+        }
+    }
 
     #[test]
     #[ignore = "needs ROM assets"]
@@ -204,7 +247,12 @@ mod tests {
         let font = Font::new(crate::test_assets());
         let rows = vec![("W".repeat(99), "on".into()); 40];
         for chosen in [0, 20, 39] {
-            let image = paint(&font, "Title", &rows, chosen, &"m".repeat(99));
+            let menu = Menu {
+                page: Page::Shaders,
+                row: chosen,
+                note: String::new(),
+            };
+            let image = paint(&font, &menu, &rows, &"m".repeat(99));
             assert_eq!(image.pixels.len(), image.width * image.height);
             assert!(image.height <= HEIGHT);
             // The border is whole.

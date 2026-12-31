@@ -23,6 +23,7 @@ Saves go to `shadowjog.srm` and settings to `shadowjog.cfg`, both in the current
 | `--save=FILE` | Use another save file |
 | `--wide`, `--instant-text`, `--shader=NAME` | Start with widescreen, instant text or a shader |
 | `--new-topics`, `--quick-items` | Start with hints for new topics or quick item actions |
+| `--bug-fixes` | Start with every bug fix on |
 | `--software` | Draw without a graphics card |
 | `--mute` | No sound |
 | `--headless --frames=N` | Play N frames without a window and stop |
@@ -46,16 +47,26 @@ Change the keys under **F1 → Keyboard bindings**. On the **Preset** row at the
 
 ## Optional help
 
-Both are off at first. Turn them on under **F1**.
+Under **F1 → Display**, switch between windowed and borderless fullscreen. Open **F1 → Enhancements** for these three options. All are off by default.
 
+- **Instant text** shows text immediately.
 - **New topics are bold**: under **Ask about**, a topic is bold while the person has a reply of their own to it that you have not heard. What you have heard is kept in each saved game, in a part of the slot that the original does not use. Topics are not marked in conversations that a mod adds.
 - **Quick item actions**: the menu of a person or thing also lists what you carry that works on it, such as **Give Iced Tea**. Items that would only get you a refusal are left out, and so are weapons, armor, grenades and healing, which work on many targets. Use those from the inventory.
 
 To find out what works, the game runs the item's script without its effects each time you open such a menu. This includes scripts from mods.
 
+## Bug fixes
+
+**F1 → Bug fixes** corrects mistakes of the original. Each has its own switch, and all are off by default.
+
+- **Bulletproof Vest in stock**: the Dark Blade sells the Bulletproof Vest. In the US version it is always out of stock. If you are in the shop when you change this option, leave and come back.
+- **Firearms caps at 9**: Firearms can only be raised to 9 instead of 16. From 9 on, every gun always hits.
+- **Pushkin softlock fix**: Jake learns the **Head Computer** keyword when Drake dies. Without it, he cannot get any further with Professor Pushkin.
+- **Shadowrunner stat fix**: whoever loses the weapon in hand goes back to their default weapon with its proper type, power and accuracy.
+
 ## Controllers
 
-On Windows, the game reads Xbox (XInput) pads, the DualSense and DualSense Edge, the 2026 Steam Controller, and other pads through DirectInput. Turn them on or off and change the buttons under **F1 → Gamepad bindings**. The menu uses Xbox names: on a DualSense, A is Cross, B is Circle, X is Square and Y is Triangle.
+On Windows, the game reads Xbox (XInput) pads, the DualSense and DualSense Edge, the 2026 Steam Controller, and other pads through DirectInput. Press **F1** to find **Gamepad**, **Rumble**, **Right stick cursor** and **Gamepad bindings** together. Use **Gamepad** to turn controller input on or off and **Gamepad bindings** to change the buttons.
 
 DirectInput does not tell what a button is called, so on other pads the names may not match. Bind them by pressing them. The first twelve buttons, the D-pad and the left stick work. Wheels, pedals and flight controls are ignored.
 

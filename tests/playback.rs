@@ -212,11 +212,12 @@ fn settings_stop_the_game_and_change_it() {
     // Start in the menu must not start the game.
     let log = run(
         4300,
-        "700:Start,900:Settings,910:Down,920:Start,940:Settings,1000:Start,4000:Start,\
-         4050:Settings,4060:Down,4070:B,4100:Select",
+        "700:Start,900:Settings,905:Down,910:Down,915:B,920:Start,930:Select,940:Settings,\
+         1000:Start,4000:Start,4050:Settings,4055:Down,4060:Down,4065:B,4070:B,4090:Select,4100:Select",
     );
     for step in [
         "900 Settings menu",
+        "915 Enhancements menu",
         "920 Instant text: true",
         "4070 Instant text: false",
     ] {
@@ -237,17 +238,24 @@ fn settings_stop_the_game_and_change_it() {
 fn title_port_options() {
     let log = run(
         2000,
-        "700:Start,900:Up,940:Start,970:Up,1000:Up,1040:Start,1080:Down,1100:B,1120:Down,1130:B,1140:Down,1150:B,1160:Down,1180:B,1200:Down,1220:Down,1225:Down,1230:Down,1235:Down,1240:Start,1280:Select,1320:Down,1340:B,1380:Select,1390:Down,1400:B,1410:Select,1420:Select,1460:Down,1500:Start,1540:Start",
+        "700:Start,900:Up,940:Start,970:Up,1000:Up,1040:Start,1060:Down,1080:Down,1090:B,\
+         1100:B,1120:Down,1130:B,1140:Down,1150:B,1160:Select,1165:Down,1170:B,1175:Down,1180:B,1190:Select,\
+         1200:Down,1220:Down,1225:Down,1230:Down,1240:Start,1280:Select,\
+         1320:Down,1340:B,1380:Select,1390:Down,1395:Down,1400:B,1410:Select,1420:Select,\
+         1460:Down,1500:Start,1540:Start",
     );
     for step in [
         "Options row 3",
         "1040 Settings menu",
+        "1090 Enhancements menu",
         "1100 Instant text: true",
         "1130 New topics: true",
         "1150 Quick items: true",
-        "Keyboard bindings menu",
-        "Gamepad bindings menu",
-        "Mouse bindings menu",
+        "1170 Bug fixes menu",
+        "1180 Firearms caps at 9: true",
+        "1240 Gamepad bindings menu",
+        "1340 Keyboard bindings menu",
+        "1400 Mouse bindings menu",
         "Options row 4",
         "Engine New",
     ] {

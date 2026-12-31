@@ -275,6 +275,9 @@ fn start() -> Result {
     settings.instant_text |= flag("--instant-text");
     settings.new_topics |= flag("--new-topics");
     settings.quick_items |= flag("--quick-items");
+    if flag("--bug-fixes") {
+        settings.fixes.fill(true)
+    }
     // A shader or a wide picture needs the graphics card, also without a window.
     let shader = value("--shader=");
     if !flag("--software") && (!headless || shader.is_some() || settings.wide) {

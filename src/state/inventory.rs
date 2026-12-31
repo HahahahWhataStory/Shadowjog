@@ -3,6 +3,7 @@
 use crate::Game;
 use crate::assets::Asset;
 use crate::assets::Assets;
+use crate::host::Fix;
 use crate::scripts::dispatch::Service;
 use crate::state::save::Slot;
 use crate::state::{Field, State};
@@ -10,6 +11,9 @@ use crate::state::{Field, State};
 const COUNT: usize = 703;
 const DISCARDED: u16 = 0x1538;
 const UNOWNED: u16 = 0xffff;
+/// The vest that the Dark Blade sells.
+const SHOP_VEST: u16 = 0x18a3;
+const OUT_OF_STOCK: u16 = 1;
 
 #[derive(Default, Clone, Copy)]
 struct ObjectState {
@@ -202,6 +206,13 @@ impl Game<'_> {
         };
         let truth = |b: bool| if b { u16::MAX } else { 0 };
         match entry {
+            // The US version never puts the vest on sale. The saved record stays
+            // as it is, so that the fix can be turned off again.
+            Service::GetObjectState
+                if a as u16 == SHOP_VEST && self.host.settings.fixes(Fix::Vest) =>
+            {
+                Some(record.access(self, Property::Flags, None) & !OUT_OF_STOCK)
+            }
             Service::GetRecordByte | Service::GetObjectRecordByte => {
                 Some(record.access(self, Property::Data, None))
             }

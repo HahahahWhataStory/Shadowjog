@@ -237,6 +237,34 @@ mod density {
     }
 }
 
+const FIXES: usize = 4;
+/// A mistake of the original that the player can have corrected. The README says
+/// more about each.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fix {
+    Vest,
+    Firearms,
+    HeadComputer,
+    DefaultWeapons,
+}
+impl Fix {
+    /// In the order of the menu, with their names there and in the settings file.
+    pub const ALL: [(Self, &'static str, &'static str); FIXES] = [
+        (Self::Vest, "Bulletproof Vest in stock", "fix_vest"),
+        (Self::Firearms, "Firearms caps at 9", "fix_firearms"),
+        (
+            Self::HeadComputer,
+            "Pushkin softlock fix",
+            "fix_head_computer",
+        ),
+        (
+            Self::DefaultWeapons,
+            "Shadowrunner stat fix",
+            "fix_default_weapons",
+        ),
+    ];
+}
+
 /// What the port does differently from the original, if the player wants.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Settings {
@@ -247,6 +275,8 @@ pub struct Settings {
     pub new_topics: bool,
     /// The menu of an actor has the items that work on it.
     pub quick_items: bool,
+    /// Which mistakes of the original are corrected, in the order of `Fix`.
+    pub fixes: [bool; FIXES],
     pub fullscreen: bool,
     pub gamepad: bool,
     /// Controllers rumble when the player shoots or is hit.
@@ -264,6 +294,7 @@ impl Default for Settings {
             instant_text: false,
             new_topics: false,
             quick_items: false,
+            fixes: Default::default(),
             fullscreen: false,
             gamepad: true,
             rumble: true,
@@ -274,6 +305,9 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn fixes(&self, fix: Fix) -> bool {
+        self.fixes[fix as usize]
+    }
     /// Read what to_text writes: the settings and the shader.
     pub fn from_text(text: &str) -> (Self, Option<String>) {
         let value = |name: &str| {
@@ -287,6 +321,7 @@ impl Settings {
             instant_text: value("text").as_deref() == Some("instant"),
             new_topics: value("new_topics").as_deref() == Some("on"),
             quick_items: value("quick_items").as_deref() == Some("on"),
+            fixes: Fix::ALL.map(|(_, _, key)| value(key).as_deref() == Some("on")),
             fullscreen: value("display").as_deref() == Some("borderless"),
             gamepad: value("gamepad").as_deref() != Some("off"),
             rumble: value("rumble").as_deref() != Some("off"),
@@ -319,6 +354,9 @@ impl Settings {
             on(self.new_topics),
             on(self.quick_items)
         );
+        for (fix, _, key) in Fix::ALL {
+            lines += &format!("{key}={}\n", on(self.fixes(fix)))
+        }
         let mouse = if self.mouse_cursor { "always" } else { "click" };
         lines += &format!("mouse_cursor={mouse}\n");
         self.bindings.write(&mut lines);
@@ -329,9 +367,11 @@ impl Settings {
     }
 }
 impl Page {
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Settings => "Port Options",
+            Self::Enhancements => "Enhancements",
+            Self::BugFixes => "Bug fixes",
             Self::Keyboard => "Keyboard bindings",
             Self::Gamepad => "Gamepad bindings",
             Self::Mouse => "Mouse bindings",
@@ -688,17 +728,6 @@ impl Host {
         match page {
             Page::Settings => vec![
                 (
-                    "16:9 widescreen".into(),
-                    if self.renderer.is_some() {
-                        on(s.wide)
-                    } else {
-                        "GPU required".into()
-                    },
-                ),
-                ("Instant text".into(), on(s.instant_text)),
-                ("New topics are bold".into(), on(s.new_topics)),
-                ("Quick item actions".into(), on(s.quick_items)),
-                (
                     "Display".into(),
                     if s.fullscreen {
                         "Borderless fullscreen"
@@ -707,6 +736,16 @@ impl Host {
                     }
                     .into(),
                 ),
+                (
+                    "16:9 widescreen".into(),
+                    if self.renderer.is_some() {
+                        on(s.wide)
+                    } else {
+                        "GPU required".into()
+                    },
+                ),
+                (Page::Enhancements.title().into(), ">".into()),
+                (Page::BugFixes.title().into(), ">".into()),
                 (
                     "Gamepad".into(),
                     if !s.gamepad {
@@ -720,15 +759,29 @@ impl Host {
                 ),
                 ("Rumble".into(), on(s.rumble)),
                 ("Right stick cursor".into(), on(s.stick_cursor)),
+                (Page::Gamepad.title().into(), ">".into()),
+                (Page::Keyboard.title().into(), ">".into()),
                 (
                     "Mouse cursor".into(),
                     if s.mouse_cursor { "always" } else { "on click" }.into(),
                 ),
-                ("Keyboard bindings".into(), ">".into()),
-                ("Gamepad bindings".into(), ">".into()),
-                ("Mouse bindings".into(), ">".into()),
+                (Page::Mouse.title().into(), ">".into()),
                 ("Back".into(), String::new()),
             ],
+            Page::Enhancements => vec![
+                ("Instant text".into(), on(s.instant_text)),
+                ("New topics are bold".into(), on(s.new_topics)),
+                ("Quick item actions".into(), on(s.quick_items)),
+                ("Back".into(), String::new()),
+            ],
+            Page::BugFixes => {
+                let fixes = Fix::ALL.iter();
+                let mut rows: Vec<_> = fixes
+                    .map(|&(fix, name, _)| (name.into(), on(s.fixes(fix))))
+                    .collect();
+                rows.push(("Back".into(), String::new()));
+                rows
+            }
             Page::Mouse => {
                 let mut rows: Vec<_> = input::MOUSE_ACTIONS
                     .into_iter()
@@ -798,20 +851,19 @@ impl Host {
     }
 
     fn back(&mut self) {
-        match self.menu.as_ref().map(|m| m.page) {
-            Some(page @ (Page::Keyboard | Page::Gamepad | Page::Mouse)) => {
-                self.menu = Some(Menu {
-                    page: Page::Settings,
-                    row: match page {
-                        Page::Keyboard => 9,
-                        Page::Gamepad => 10,
-                        _ => 11,
-                    },
-                    note: String::new(),
-                })
-            }
-            _ => self.menu = None,
-        }
+        let parent_row = match self.menu.as_ref().map(|m| m.page) {
+            Some(Page::Enhancements) => Some(2),
+            Some(Page::BugFixes) => Some(3),
+            Some(Page::Gamepad) => Some(7),
+            Some(Page::Keyboard) => Some(8),
+            Some(Page::Mouse) => Some(10),
+            _ => None,
+        };
+        self.menu = parent_row.map(|row| Menu {
+            page: Page::Settings,
+            row,
+            note: String::new(),
+        });
     }
 
     fn use_menu(&mut self, edge: u16) {
@@ -837,7 +889,13 @@ impl Host {
             menu.note.clear();
             return;
         }
-        let sideways = matches!((page, row), (Page::Settings, 0..=8) | (Page::Keyboard, 0));
+        let sideways = matches!(
+            (page, row),
+            (Page::Settings, 0..=1 | 4..=6 | 9)
+                | (Page::Enhancements, 0..=2)
+                | (Page::BugFixes, 0..FIXES)
+                | (Page::Keyboard, 0)
+        );
         if row >= rows.len() || (edge & 0xd0c0 == 0 && !(sideways && edge & 0x300 != 0)) {
             return;
         }
@@ -871,7 +929,8 @@ impl Host {
                 self.exit = true;
                 return Ok(());
             }
-            (Page::Settings, 0) => {
+            (Page::Settings, 0) => self.set_fullscreen(!self.settings.fullscreen)?,
+            (Page::Settings, 1) => {
                 if self.renderer.is_none() {
                     return Err("Wide screen needs a graphics card".into());
                 }
@@ -879,7 +938,11 @@ impl Host {
                 self.apply_wide()?;
                 println!("{:5} Wide screen: {}", self.time(), self.settings.wide)
             }
-            (Page::Settings, 1) => {
+            (Page::Settings, 2) => {
+                self.open_menu(Page::Enhancements);
+                return Ok(());
+            }
+            (Page::Enhancements, 0) => {
                 self.settings.instant_text ^= true;
                 println!(
                     "{:5} Instant text: {}",
@@ -887,11 +950,11 @@ impl Host {
                     self.settings.instant_text
                 )
             }
-            (Page::Settings, 2) => {
+            (Page::Enhancements, 1) => {
                 self.settings.new_topics ^= true;
                 println!("{:5} New topics: {}", self.time(), self.settings.new_topics)
             }
-            (Page::Settings, 3) => {
+            (Page::Enhancements, 2) => {
                 self.settings.quick_items ^= true;
                 println!(
                     "{:5} Quick items: {}",
@@ -899,13 +962,20 @@ impl Host {
                     self.settings.quick_items
                 )
             }
-            (Page::Settings, 4) => self.set_fullscreen(!self.settings.fullscreen)?,
-            (Page::Settings, 5) => self.settings.gamepad ^= true,
-            (Page::Settings, 6) => {
+            (Page::Settings, 3) => {
+                self.open_menu(Page::BugFixes);
+                return Ok(());
+            }
+            (Page::BugFixes, 0..FIXES) => {
+                self.settings.fixes[row] ^= true;
+                println!("{:5} {name}: {}", self.time(), self.settings.fixes[row])
+            }
+            (Page::Settings, 4) => self.settings.gamepad ^= true,
+            (Page::Settings, 5) => {
                 self.settings.rumble ^= true;
                 println!("{:5} Rumble: {}", self.time(), self.settings.rumble)
             }
-            (Page::Settings, 7) => {
+            (Page::Settings, 6) => {
                 self.settings.stick_cursor ^= true;
                 println!(
                     "{:5} Right stick cursor: {}",
@@ -913,7 +983,15 @@ impl Host {
                     self.settings.stick_cursor
                 )
             }
+            (Page::Settings, 7) => {
+                self.open_menu(Page::Gamepad);
+                return Ok(());
+            }
             (Page::Settings, 8) => {
+                self.open_menu(Page::Keyboard);
+                return Ok(());
+            }
+            (Page::Settings, 9) => {
                 self.settings.mouse_cursor ^= true;
                 println!(
                     "{:5} Mouse cursor always: {}",
@@ -921,8 +999,8 @@ impl Host {
                     self.settings.mouse_cursor
                 )
             }
-            (Page::Settings, 9..=11) => {
-                self.open_menu([Page::Keyboard, Page::Gamepad, Page::Mouse][row - 9]);
+            (Page::Settings, 10) => {
+                self.open_menu(Page::Mouse);
                 return Ok(());
             }
             (Page::Keyboard, 1..=12) | (Page::Gamepad, 0..=11) | (Page::Mouse, 0..=2) => {
@@ -997,6 +1075,9 @@ impl Host {
             (Page::Mouse, _) if self.binding.is_some() => "Click a button   Esc cancel",
             (Page::Keyboard, _) if menu.row == 0 => "Left/Right switch    Esc back",
             (Page::Settings, _) => "Up/Down move    Confirm use",
+            (Page::Enhancements, _) if menu.row < 3 => "Left/Right toggle    Esc back",
+            (Page::BugFixes, _) if menu.row < FIXES => "Left/Right toggle    Esc back",
+            (Page::Enhancements | Page::BugFixes, _) => "Confirm to go back",
             (Page::Keyboard | Page::Gamepad | Page::Mouse, _) => "Confirm to bind    Esc back",
             (Page::Shaders, _) => "Confirm to use    Esc back",
             (Page::Exit, _) => "Unsaved progress is lost.",
@@ -1006,13 +1087,7 @@ impl Host {
         } else {
             &menu.note
         };
-        Some(overlay::paint(
-            font,
-            menu.page.title(),
-            &rows,
-            menu.row,
-            note,
-        ))
+        Some(overlay::paint(font, menu, &rows, note))
     }
 
     /// Show the picture last completed, and the menu if one is open. While the
@@ -1200,8 +1275,8 @@ impl Host {
         }
         if was_open && self.menu.is_some() {
             if self.mouse.pressed == Some(0) && edge & 0x8000 != 0 {
-                let page = self.menu.as_ref().unwrap().page;
-                let rows = self.menu_rows(page).len();
+                let menu = self.menu.as_ref().unwrap();
+                let rows = self.menu_rows(menu.page).len();
                 let w = self.window.as_ref().unwrap();
                 let hit = overlay::hit(
                     w.get_size(),
@@ -1209,7 +1284,7 @@ impl Host {
                     self.wide(),
                     self.renderer.is_some(),
                     rows,
-                    self.menu.as_ref().unwrap().row,
+                    menu,
                 );
                 if let Some(row) = hit {
                     self.menu.as_mut().unwrap().row = row;
@@ -1282,25 +1357,112 @@ mod tests {
     use super::*;
 
     #[test]
+    fn enhancements_menu() {
+        let mut h = Host::new(true, true, 100).unwrap();
+        h.port_options();
+        let rows = h.menu_rows(Page::Settings);
+        assert_eq!(rows[0], ("Display".into(), "Windowed".into()));
+        assert_eq!(rows[1].0, "16:9 widescreen");
+        assert_eq!(rows[2].0, "Enhancements");
+        let options = h.menu_rows(Page::Enhancements);
+        for (name, _) in &options[..3] {
+            assert!(!rows.iter().any(|r| r.0 == *name));
+        }
+        for edge in [0x400, 0x400, 0x8000] {
+            h.use_menu(edge);
+        }
+        assert!(
+            h.menu
+                .as_ref()
+                .is_some_and(|m| m.page == Page::Enhancements && m.row == 0)
+        );
+        // Toggle with Right, Left and Confirm, then choose Back.
+        for edge in [0x100, 0x400, 0x200, 0x400, 0x8000, 0x400, 0x8000] {
+            h.use_menu(edge);
+        }
+        assert!(h.settings.instant_text && h.settings.new_topics && h.settings.quick_items);
+        assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
+        assert!(
+            h.menu
+                .as_ref()
+                .is_some_and(|m| m.page == Page::Settings && m.row == 2)
+        );
+    }
+
+    #[test]
+    fn bug_fixes_menu() {
+        let mut h = Host::new(true, true, 100).unwrap();
+        assert!(!h.settings.fixes.contains(&true));
+        h.port_options();
+        assert_eq!(h.menu_rows(Page::Settings)[3].0, "Bug fixes");
+        for edge in [0x400, 0x400, 0x400, 0x8000] {
+            h.use_menu(edge);
+        }
+        // Each has a switch of its own, which survives in the file.
+        for (i, (fix, name, _)) in Fix::ALL.into_iter().enumerate() {
+            let menu = h.menu.as_ref().unwrap();
+            assert!(menu.page == Page::BugFixes && menu.row == i);
+            assert_eq!(h.menu_rows(Page::BugFixes)[i], (name.into(), "off".into()));
+            h.use_menu([0x100, 0x200, 0x8000][i % 3]);
+            assert!(h.settings.fixes(fix));
+            assert_eq!(h.settings.fixes.iter().filter(|&&on| on).count(), 1);
+            assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
+            h.use_menu(0x8000);
+            assert!(!h.settings.fixes(fix));
+            h.use_menu(0x400);
+        }
+        // Back.
+        h.use_menu(0x8000);
+        let menu = h.menu.as_ref().unwrap();
+        assert!(menu.page == Page::Settings && menu.row == 3);
+    }
+
+    #[test]
     fn port_options_capture_and_reset() {
         let mut h = Host::new(true, true, 100).unwrap();
         h.port_options();
-        for row in 2..=9 {
+        #[cfg(windows)]
+        {
+            h.use_menu(0x100);
+            assert!(h.settings.fullscreen);
+            assert_eq!(h.menu_rows(Page::Settings)[0].1, "Borderless fullscreen");
+        }
+        let rows = h.menu_rows(Page::Settings);
+        assert_eq!(
+            rows[4..11].iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            [
+                "Gamepad",
+                "Rumble",
+                "Right stick cursor",
+                "Gamepad bindings",
+                "Keyboard bindings",
+                "Mouse cursor",
+                "Mouse bindings"
+            ]
+        );
+        for row in 4..=7 {
             h.choose(Page::Settings, row, "").unwrap();
         }
-        h.open_menu(Page::Keyboard);
+        assert!(h.menu.as_ref().is_some_and(|m| m.page == Page::Gamepad));
+        h.choose(Page::Gamepad, 0, "").unwrap();
+        h.bind(None, 1 << 11, false);
+        assert_eq!(h.settings.bindings.pad[0], 11);
+        h.back();
+        assert!(h.menu.as_ref().is_some_and(|m| m.row == 7));
+        h.use_menu(0x400);
+        h.use_menu(0x8000);
+        assert!(h.menu.as_ref().is_some_and(|m| m.page == Page::Keyboard));
         h.menu.as_mut().unwrap().row = 1;
         h.choose(Page::Keyboard, 1, "").unwrap();
         h.bind(Some(Key::K), 0, false);
         assert!(h.binding.is_none());
         assert_eq!(h.settings.bindings.keys[0], Key::K);
         h.back();
-        h.choose(Page::Settings, 10, "").unwrap();
-        h.choose(Page::Gamepad, 0, "").unwrap();
-        h.bind(None, 1 << 11, false);
-        assert_eq!(h.settings.bindings.pad[0], 11);
-        h.back();
-        h.choose(Page::Settings, 11, "").unwrap();
+        // Move down to Mouse cursor, change it with Right, then open Mouse bindings.
+        for edge in [0x400, 0x100, 0x400, 0x8000] {
+            h.use_menu(edge);
+        }
+        assert!(h.menu.as_ref().is_some_and(|m| m.page == Page::Mouse));
         h.choose(Page::Mouse, 0, "").unwrap();
         h.bind(None, 0, false);
         assert!(h.binding.is_some());
@@ -1311,10 +1473,12 @@ mod tests {
         assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         h.choose(Page::Mouse, 3, "").unwrap();
         assert_eq!(h.settings.bindings.mouse, [0, 1, 2]);
+        h.back();
+        assert!(h.menu.as_ref().is_some_and(|m| m.row == 10));
         assert_eq!(h.settings.bindings.pad[0], 11);
-        assert!(h.settings.fullscreen && !h.settings.gamepad && !h.settings.mouse_cursor);
+        assert!(!h.settings.gamepad && !h.settings.mouse_cursor);
         assert!(!h.settings.rumble);
-        assert!(h.settings.new_topics && h.settings.quick_items && h.settings.stick_cursor);
+        assert!(h.settings.stick_cursor);
         assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         h.choose(Page::Gamepad, 12, "").unwrap();
         assert_eq!(h.settings.bindings.pad, input::Bindings::default().pad);
@@ -1332,7 +1496,7 @@ mod tests {
             assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         }
         h.choose(Page::Keyboard, 13, "").unwrap();
-        assert!(h.menu.as_ref().is_some_and(|m| m.row == 9));
+        assert!(h.menu.as_ref().is_some_and(|m| m.row == 8));
     }
     #[test]
     fn exit_asks_first() {
