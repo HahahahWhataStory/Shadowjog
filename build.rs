@@ -1,6 +1,19 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/host/mac.m");
+        cc::Build::new()
+            .file("src/host/mac.m")
+            .flag("-fobjc-arc")
+            .compile("mac_host");
+        for framework in ["AppKit", "GameController", "CoreHaptics"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+        // Match the stack used by the game thread on other platforms.
+        println!("cargo:rustc-link-arg-bin=shadowjog=-Wl,-stack_size,0x1000000");
+    }
     println!("cargo:rerun-if-changed=patches");
     let mut code = String::from("fn bundled(id:u16)->Option<&'static str>{match id {");
     for id in 0..=0xa4 {

@@ -216,6 +216,10 @@ impl Game<'_> {
 }
 
 fn main() {
+    // AppKit owns the main thread, including the first-run file picker.
+    #[cfg(target_os = "macos")]
+    let result = start();
+    #[cfg(not(target_os = "macos"))]
     let result = std::thread::Builder::new()
         .stack_size(16 << 20)
         .spawn(start)

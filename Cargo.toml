@@ -34,3 +34,9 @@ overflow-checks = false
 [lints.clippy]
 # Loops over rows and layers read better with their numbers.
 needless_range_loop = "allow"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["metal"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"

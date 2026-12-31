@@ -2,6 +2,8 @@
 //! menus of this version. Without a window it plays a list of key presses.
 pub(crate) mod debug;
 pub(crate) mod input;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(windows)]
 mod pads;
 use crate::Result;
@@ -44,7 +46,7 @@ pub const MENUS: [(Key, &str, u16); 4] = [
 ];
 /// Frames for which a press of the debug or reload key waits for the game to look.
 const PATIENCE: usize = 15;
-const TITLE: &str = "Shadowjog  |  F1: Port Options   F11: fullscreen   F2: debug   F3: shaders   F5: reload scripts   F8: map editor   Tab: fast   Esc: exit";
+const TITLE: &str = "Shadowjog  |  F1: Port Options   Ctrl+Enter: fullscreen   F2: debug   F3: shaders   F5: reload scripts   F8: map editor   Tab: fast   Esc: exit";
 
 /// Let the window have as many pixels as it covers. Otherwise Windows stretches
 /// the picture afterwards.
@@ -456,6 +458,8 @@ impl Host {
                 },
             )
             .map_err(|e| e.to_string())?;
+            #[cfg(target_os = "macos")]
+            mac::prepare(&w);
             w.set_target_fps(0);
             window = Some(w)
         }
@@ -714,9 +718,13 @@ impl Host {
         if let Some(w) = &self.window {
             density::fullscreen(w, &mut self.placement, on)?;
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        if let Some(w) = &self.window {
+            mac::fullscreen(w, on);
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         if on {
-            return Err("Fullscreen requires Windows".into());
+            return Err("Fullscreen requires Windows or macOS".into());
         }
         self.settings.fullscreen = on;
         Ok(())
@@ -1107,6 +1115,9 @@ impl Host {
             }
             if show && (self.window.is_some() || capture) {
                 r.set_overlay(menu.as_ref());
+                #[cfg(target_os = "macos")]
+                let size = self.window.as_ref().map_or((0, 0), mac::pixels);
+                #[cfg(not(target_os = "macos"))]
                 let size = self.window.as_ref().map_or((0, 0), Window::get_size);
                 if let Err(e) = r.present(hw.picture(), time, size) {
                     self.leave_card(&e)
@@ -1162,8 +1173,12 @@ impl Host {
                     .find(|k| !previous.contains(k) && input::keys().contains(k));
                 *previous = held;
             }
-            toggle_fullscreen =
-                self.binding.is_none() && w.is_key_pressed(Key::F11, minifb::KeyRepeat::No);
+            toggle_fullscreen = self
+                .menu_keys
+                .fullscreen(self.binding.is_none(), |key| w.is_key_down(key));
+            #[cfg(target_os = "macos")]
+            let active = mac::active(w);
+            #[cfg(not(target_os = "macos"))]
             let active = w.is_active();
             let pad = if active && (self.settings.gamepad || self.binding.is_some()) {
                 let last = self.pads.held;
@@ -1229,6 +1244,15 @@ impl Host {
                 down |= buttons
             }
         }
+        // The green window button and macOS shortcuts also change fullscreen.
+        #[cfg(target_os = "macos")]
+        if let Some(w) = &self.window {
+            let fullscreen = mac::is_fullscreen(w);
+            if fullscreen != self.settings.fullscreen {
+                self.settings.fullscreen = fullscreen;
+                self.save_settings()?;
+            }
+        }
         if toggle_fullscreen
             && let Err(e) = self
                 .set_fullscreen(!self.settings.fullscreen)
@@ -1278,9 +1302,10 @@ impl Host {
                 let menu = self.menu.as_ref().unwrap();
                 let rows = self.menu_rows(menu.page).len();
                 let w = self.window.as_ref().unwrap();
+                let (size, mouse) = input::pointer(w);
                 let hit = overlay::hit(
-                    w.get_size(),
-                    w.get_unscaled_mouse_pos(minifb::MouseMode::Discard),
+                    size,
+                    mouse,
                     self.wide(),
                     self.renderer.is_some(),
                     rows,
@@ -1421,7 +1446,7 @@ mod tests {
     fn port_options_capture_and_reset() {
         let mut h = Host::new(true, true, 100).unwrap();
         h.port_options();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             h.use_menu(0x100);
             assert!(h.settings.fullscreen);

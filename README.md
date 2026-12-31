@@ -4,11 +4,13 @@
 
 ## Run it
 
-Build with stable Rust and the MSVC toolchain. First launch needs your US Shadowrun ROM without a copier header.
+Install Rust through rustup. The project selects its Rust version automatically. On macOS, install the Xcode Command Line Tools with `xcode-select --install` if needed. On Windows, use the MSVC toolchain. First launch needs your US Shadowrun ROM without a copier header.
 
-```powershell
+```sh
 cargo run --release
 ```
+
+On macOS, run this command from the project folder in Terminal. The game uses Metal by default.
 
 On Windows you can also double-click `target/release/shadowjog.exe`. The release build opens without a console. Select your ROM when prompted. The game extracts it into `assets` in the working folder (or `--assets=DIR`) and reuses those files on later launches. Cancelling exits setup. Keep the extracted assets private.
 
@@ -47,7 +49,7 @@ Change the keys under **F1 → Keyboard bindings**. On the **Preset** row at the
 
 ## Optional help
 
-Under **F1 → Display**, switch between windowed and borderless fullscreen. Open **F1 → Enhancements** for these three options. All are off by default.
+On macOS and Windows, press **Ctrl+Enter** or use **F1 → Display** to toggle fullscreen. Open **F1 → Enhancements** for these three options. All are off by default.
 
 - **Instant text** shows text immediately.
 - **New topics are bold**: under **Ask about**, a topic is bold while the person has a reply of their own to it that you have not heard. What you have heard is kept in each saved game, in a part of the slot that the original does not use. Topics are not marked in conversations that a mod adds.
@@ -66,7 +68,11 @@ To find out what works, the game runs the item's script without its effects each
 
 ## Controllers
 
-On Windows, the game reads Xbox (XInput) pads, the DualSense and DualSense Edge, the 2026 Steam Controller, and other pads through DirectInput. Press **F1** to find **Gamepad**, **Rumble**, **Right stick cursor** and **Gamepad bindings** together. Use **Gamepad** to turn controller input on or off and **Gamepad bindings** to change the buttons.
+On macOS, connect your controller over Bluetooth or USB. The game reads controllers that macOS exposes through the Game Controller extended gamepad profile. The bindings use Xbox button names. Menu and Options map to Start and Back. Rumble requires controller haptics support.
+
+On Windows, the game reads Xbox (XInput) pads, the DualSense and DualSense Edge, the 2026 Steam Controller, and other pads through DirectInput.
+
+Press **F1** to find **Gamepad**, **Rumble**, **Right stick cursor** and **Gamepad bindings** together. Use **Gamepad** to turn controller input on or off and **Gamepad bindings** to change the buttons.
 
 DirectInput does not tell what a button is called, so on other pads the names may not match. Bind them by pressing them. The first twelve buttons, the D-pad and the left stick work. Wheels, pedals and flight controls are ignored.
 

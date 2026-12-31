@@ -1,7 +1,7 @@
 //! Physical inputs mapped to the twelve game buttons in host::KEYS order.
 use crate::devices::picture::{HEIGHT, MARGIN, WIDTH};
 use crate::host::KEYS;
-use minifb::{Key, MouseButton, MouseMode, Window};
+use minifb::{Key, MouseButton, Window};
 use std::time::{Duration, Instant};
 
 pub const BUTTONS: [&str; 16] = [
@@ -276,11 +276,28 @@ pub(super) struct MenuKeys {
     held: u16,
     enter: [bool; 2],
     confirm: [bool; 2],
+    fullscreen_enter: [bool; 2],
 }
 
 const ENTER: [Key; 2] = [Key::Enter, Key::NumPadEnter];
 
 impl MenuKeys {
+    /// Reserve Enter until release, even if Ctrl is released first. Call
+    /// before buttons so enter still describes the previous frame.
+    pub fn fullscreen(&mut self, enabled: bool, pressed: impl Fn(Key) -> bool) -> bool {
+        let ctrl = pressed(Key::LeftCtrl) || pressed(Key::RightCtrl);
+        let mut toggle = false;
+        for (i, key) in ENTER.into_iter().enumerate() {
+            if !pressed(key) {
+                self.fullscreen_enter[i] = false;
+            } else if enabled && ctrl && !self.enter[i] && !self.fullscreen_enter[i] {
+                self.fullscreen_enter[i] = true;
+                toggle = true;
+            }
+        }
+        toggle
+    }
+
     pub fn buttons(
         &mut self,
         bindings: &Bindings,
@@ -288,6 +305,13 @@ impl MenuKeys {
         pressed: impl Fn(Key) -> bool,
         pad: u16,
     ) -> u16 {
+        let pressed = |key| {
+            pressed(key)
+                && !ENTER
+                    .iter()
+                    .zip(self.fullscreen_enter)
+                    .any(|(&k, used)| used && k == key)
+        };
         for (i, key) in ENTER.into_iter().enumerate() {
             let down = pressed(key);
             self.confirm[i] = down && if self.enter[i] { self.confirm[i] } else { menu };
@@ -499,7 +523,9 @@ fn read(index: u32) -> Option<State> {
     // SAFETY: State has the Windows XINPUT_STATE layout and is writable.
     (unsafe { XInputGetState(index, &mut state) } == 0).then_some(state)
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use super::mac::{read, shake};
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read(_: u32) -> Option<State> {
     None
 }
@@ -513,7 +539,7 @@ fn shake(index: u32, motors: [u16; 2]) {
     // is only read. For a pad that is gone, the call fails.
     unsafe { XInputSetState(index, &motors) };
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn shake(_: u32, _: [u16; 2]) {}
 
 #[derive(Default)]
@@ -570,11 +596,21 @@ fn position(
     }
     Some([x.floor() as i16, y as i16])
 }
+pub(super) type Pointer = ((usize, usize), Option<(f32, f32)>);
+#[cfg(target_os = "macos")]
+pub(super) use super::mac::pointer;
+#[cfg(not(target_os = "macos"))]
+pub(super) fn pointer(w: &Window) -> Pointer {
+    (
+        w.get_size(),
+        w.get_unscaled_mouse_pos(minifb::MouseMode::Discard),
+    )
+}
+
 impl Mouse {
     pub fn poll(&mut self, w: &Window, wide: bool, menu: bool, bindings: &Bindings) -> u16 {
-        let at = w
-            .get_unscaled_mouse_pos(MouseMode::Discard)
-            .and_then(|xy| position(w.get_size(), xy, wide, self.sides));
+        let (size, mouse) = pointer(w);
+        let at = mouse.and_then(|xy| position(size, xy, wide, self.sides));
         if at != self.position {
             self.active = at.is_some();
             self.aims |= self.active;
@@ -679,6 +715,29 @@ impl Mouse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fullscreen_does_not_start_or_confirm() {
+        for (ctrl, enter) in [
+            (Key::LeftCtrl, Key::Enter),
+            (Key::RightCtrl, Key::NumPadEnter),
+        ] {
+            let mut keys = MenuKeys::default();
+            let mut frame = |held: &[Key], menu, enabled| {
+                let pressed = |key| held.contains(&key);
+                let toggle = keys.fullscreen(enabled, pressed);
+                (toggle, keys.buttons(&Bindings::default(), menu, pressed, 0))
+            };
+            assert_eq!(frame(&[ctrl, enter], false, true), (true, 0));
+            assert_eq!(frame(&[ctrl, enter], true, true), (false, 0));
+            assert_eq!(frame(&[enter], true, true), (false, 0));
+            assert_eq!(frame(&[], true, true), (false, 0));
+            assert_eq!(frame(&[enter], true, true), (false, 0x8000));
+            assert!(!frame(&[ctrl, enter], true, true).0);
+            frame(&[], false, true);
+            assert!(!frame(&[ctrl, enter], false, false).0);
+        }
+    }
+
     #[test]
     fn menu_arrows_and_bound_directions() {
         let mut b = Bindings::default();
