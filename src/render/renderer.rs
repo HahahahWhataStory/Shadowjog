@@ -97,6 +97,7 @@ pub struct Renderer {
     mod_layout: wgpu::BindGroupLayout,
     mod_frame: wgpu::Buffer,
     mod_data: wgpu::Buffer,
+    mod_tiles: wgpu::Buffer,
     // Remember failed compilations too, until a script reload or width change.
     mod_pass: Option<(Rc<Art>, Option<ScenePass>)>,
     mod_active: bool,
@@ -436,7 +437,8 @@ impl Renderer {
             })
         });
         let mut renderer = Self {
-            mod_layout: layout(&device, both, &[uniform, float]),
+            mod_layout: layout(&device, both, &[uniform, float, read]),
+            mod_tiles: buffer(&device, 4 * PADDED * ROWS, storage),
             mod_frame: buffer(&device, 16, wgpu::BufferUsages::UNIFORM),
             mod_data: buffer(&device, 16 * 33, wgpu::BufferUsages::UNIFORM),
             mod_pass: None,
@@ -515,12 +517,16 @@ impl Renderer {
         let (extra, passes, format) = if scene_pass {
             layouts.push(&self.mod_layout);
             (
-                include_str!("mod_effect.wgsl"),
+                format!(
+                    "const MAP_BORDER = {}i;\nconst MAP_SIZE = vec2i({PADDED}, {ROWS});\n{}",
+                    crate::assets::levels::BORDER,
+                    include_str!("mod_effect.wgsl")
+                ),
                 vec!["mod_pixel".to_owned()],
                 SCENE,
             )
         } else {
-            ("", passes(source), self.format)
+            (String::new(), passes(source), self.format)
         };
         if passes.is_empty() {
             return Err(format!("Shader {name} has no @fragment function"));
@@ -654,17 +660,26 @@ impl Renderer {
         queue.write_buffer(&self.palettes, 0, bytemuck::cast_slice(&picture.colors));
         let mut sprites = picture.sprites.clone();
         let mut head = [self.margin, self.sides as i32, 0, 0];
-        if self.margin > 0
-            && let Some(map) = &picture.map
+        if let Some(map) = &picture.map
             && !map.covered
+            && (self.margin > 0 || map.effect.is_some())
         {
-            let [x, y] = map.camera;
-            head = [self.margin, 1, x, y];
-            sprites.extend(map.sprites.iter().take(BESIDE).map(|s| s.1));
+            if self.margin > 0 {
+                let [x, y] = map.camera;
+                head = [self.margin, 1, x, y];
+                sprites.extend(map.sprites.iter().take(BESIDE).map(|s| s.1));
+            }
             let cells = &map.cells;
             let loaded = self.loaded_map.as_ref();
             if !loaded.is_some_and(|m| Rc::ptr_eq(m, cells)) {
                 queue.write_buffer(&self.wide, WIDE_HEAD as u64, bytemuck::cast_slice(cells));
+                if let Some(tiles) = &map.sources {
+                    let sources: Vec<u16> = cells
+                        .iter()
+                        .map(|&word| tiles[(word & 1023) as usize])
+                        .collect();
+                    queue.write_buffer(&self.mod_tiles, 0, bytemuck::cast_slice(&sources));
+                }
                 self.loaded_map = Some(cells.clone())
             }
         }
@@ -719,6 +734,7 @@ impl Renderer {
             vec![
                 self.mod_data.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&texture_view),
+                self.mod_tiles.as_entire_binding(),
             ],
         );
         let output = texture(
@@ -1213,7 +1229,8 @@ mod tests {
             art: Rc::new(Art {
                 name: "test".into(),
                 source: "fn shade(p: vec2i, w: vec2f, c: vec3f) -> vec3f {
-                    return vec3f(w.x / 255.0, game.params[0].x, textureLoad(art, vec2i(0), 0).b);
+                    let tile = map_tile(w, 2u);
+                    return vec3f(w.x / 255.0, game.params[0].x * f32(tile) / 42.0, textureLoad(art, vec2i(0), 0).b);
                 }"
                 .into(),
                 size: (1, 1),
@@ -1223,10 +1240,18 @@ mod tests {
             params: [[0.; 4]; 32],
         };
         effect.params[0][0] = 1.;
+        let mut sources = vec![0; 1024];
+        sources[7] = 42;
+        let mut cells = vec![0; PADDED * ROWS * 2];
+        // Pixel (32,0) lands on the second layer at map pixel (52,11).
+        cells[crate::assets::levels::LAYER + (crate::assets::levels::BORDER + 6) * ROWS + 1] =
+            0xc407;
         picture.map = Some(Map {
             scene_id: 3,
+            map_id: 0x64,
+            sources: Some(sources.into()),
             camera: [20, 10],
-            cells: vec![0; PADDED * ROWS * 2].into(),
+            cells: cells.into(),
             covered: false,
             sprites: vec![],
             effect: Some(effect),

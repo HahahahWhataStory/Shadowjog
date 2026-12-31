@@ -69,7 +69,7 @@ pub struct Scripts {
     /// Conversations added by mods: the script that replies, and the original
     /// conversation that lends its portrait and music.
     conversations: HashMap<u16, u16>,
-    pub(super) effects: super::effects::Effects,
+    pub(crate) effects: super::effects::Effects,
     pub(crate) scene_music: HashMap<u16, PathBuf>,
 }
 
@@ -218,7 +218,7 @@ fn lua_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result {
     Ok(())
 }
 
-/// Only top-level scripts can register scene music. Resolve each filename
+/// Only top-level scripts can register music and effects. Resolve each filename
 /// relative to the script that registered it.
 fn run_plain(
     lua: &Lua,
@@ -228,6 +228,7 @@ fn run_plain(
     effects: &mut super::effects::Effects,
 ) -> Result {
     let globals = lua.globals();
+    let effects = std::cell::RefCell::new(effects);
     lua.scope(|scope| {
         let register = scope.create_function_mut(|_, (scene, file): (u16, String)| {
             let file = music_path(path, &file).map_err(mlua::Error::runtime)?;
@@ -237,12 +238,22 @@ fn run_plain(
             Ok(())
         })?;
         globals.raw_set("register_scene_music", register)?;
-        let effect = scope.create_function_mut(|_, (id, options): (u16, Table)| {
-            effects.register(path, id, options)
-        })?;
-        globals.raw_set("register_scene_effect", effect)?;
+        for (name, by_map) in [
+            ("register_scene_effect", false),
+            ("register_map_effect", true),
+        ] {
+            let registry = &effects;
+            let effect = scope.create_function(move |_, (id, options): (u16, Table)| {
+                registry
+                    .try_borrow_mut()
+                    .map_err(mlua::Error::external)?
+                    .register(path, id, by_map, options)
+            })?;
+            globals.raw_set(name, effect)?;
+        }
         chunk.exec()?;
         globals.raw_set("register_scene_effect", Value::Nil)?;
+        globals.raw_set("register_map_effect", Value::Nil)?;
         globals.raw_set("register_scene_music", Value::Nil)
     })
     .map_err(|e| e.to_string())

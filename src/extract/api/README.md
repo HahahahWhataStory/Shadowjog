@@ -30,7 +30,7 @@ A changed text changes wherever it appears. The names are in `text`. Texts can h
 
 ## Scene effects
 
-Use a plain Lua file to select a WGSL shader per scene. A shader can draw custom graphics, tint the map, light moving actors and animate weather. The GPU runs it once per native pixel before the F3 shader. Software rendering skips the visual pass. The last registration for a scene wins.
+Use a plain Lua file to select a WGSL shader per scene. A shader can draw custom graphics, tint the map, light moving actors and animate weather. The GPU runs it once per native pixel before the F3 shader. Software rendering skips the visual pass. Use `register_map_effect(map, options)` to cover all entrances to a map. Find the hexadecimal map number in `assets/levels/scenes.csv`. For example, `register_map_effect(0x08, {shader = "rain.wgsl"})` covers the entrances that use map 08. A scene registration takes precedence over a map registration. For repeated registrations of the same kind and ID, the last one wins.
 
 For a pool of light that follows the player, put this in `mods/lighting.lua` and the shader below in `mods/lamp.wgsl`.
 
@@ -64,7 +64,7 @@ The optional `update(view)` runs during game frame updates, including in softwar
 | Lua field | Meaning |
 |---|---|
 | `view.frame`, `view.seconds` | Frames and seconds since console start, including the title. Continues across scenes, freezes when emulation stops and resets on console restart. The clock is independent of save slots. |
-| `view.scene` | Scene ID |
+| `view.scene`, `view.map` | Scene ID and shared map ID |
 | `view.camera_x`, `view.camera_y` | Scroll of the central 256-pixel view in map pixels |
 | `view.actors` | Array of active actors with a sprite frame and no hidden flag, including offscreen actors |
 | `view.player` | Player entry if present, otherwise `nil` |
@@ -82,7 +82,10 @@ Define `shade` as above. The engine supplies the fragment entry point, protects 
 | `frame.time`, `frame.number`, `SIZE` | Game seconds, frame number and native image size |
 | `info_at(p)` | Layer, depth, palette index and brightness. Check `.x == SPRITE` to skip reflections on actors. |
 | `scene_at(p)`, `textureLoad(background, p, 0).rgb` | Original color with and without sprites |
+| `map_tile(world, layer)` | Top source tile ID of the 8×8 cell in map layer 1 or 2, ignoring flips and palette. Returns zero for other layers and out-of-bounds cells. |
 | `art` | Optional PNG texture, or a transparent pixel by default |
+
+For surface effects, use `map_tile(world, info_at(p).x)` to identify the visible map layer. For instance, source tile `0x171fu` is asphalt. The source ID describes the top graphic in a combined cell, so a partially transparent graphic can also mask the ground beneath it. The editor displays combined tile numbers, which can differ between maps.
 
 Add `texture = "lights.png"` beside `shader` for an RGBA atlas, noise tile or map mask up to 2048 × 2048. For example, sample a map overlay with `let decal = textureLoad(art, vec2i(world), 0);` and blend with `mix(color, decal.rgb, decal.a)`. Both filenames must refer to regular files beside the Lua script. Press F5 during play to reload and restart the scene. Shader compilation errors appear in the console and leave the underlying picture visible. For a headless GPU capture, pass `--shader=sharp`.
 
@@ -90,7 +93,7 @@ Add `texture = "lights.png"` beside `shader` for an RGBA atlas, noise tile or ma
 
 Place a music file beside the Lua file that uses it. Pass just the filename, without folders. Supported formats are SPC v0.30, PCM WAV, MP3, Ogg Vorbis and FLAC. Use mono or stereo recordings. Recordings repeat until replaced or stopped. SPC playback follows the program inside the file, including its loop points.
 
-Call `register_scene_music(scene, filename)` at the top level of a plain Lua file such as `mods/music.lua`. The last registration for a scene wins. The track starts on entry and ends when leaving that scene. Press F5 during play to reload registrations and restart the scene.
+Call `register_scene_music(scene, filename)` at the top level of a plain Lua file such as `mods/music.lua`. Use `register_map_effect(map, options)` to cover all entrances to a map. Find the hexadecimal map number in `assets/levels/scenes.csv`. For example, `register_map_effect(0x08, {shader = "rain.wgsl"})` covers the entrances that use map 08. A scene registration takes precedence over a map registration. For repeated registrations of the same kind and ID, the last one wins. The track starts on entry and ends when leaving that scene. Press F5 during play to reload registrations and restart the scene.
 
 ```lua
 register_scene_music(SCENE.morgue_003, "jazz.spc")

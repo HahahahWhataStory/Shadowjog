@@ -7,6 +7,18 @@ struct ModData {
 @group(1) @binding(0) var<uniform> game: ModData;
 @group(1) @binding(1) var art: texture_2d<f32>;
 
+// Source graphics for the two map layers. Two 16-bit cells share a word.
+@group(1) @binding(2) var<storage, read> mod_tiles: array<u32>;
+
+fn map_tile(world: vec2f, layer: u32) -> u32 {
+    let cell = vec2i(floor(world / 8.0)) + vec2i(MAP_BORDER, 0);
+    if layer < 1u || layer > 2u || any(cell < vec2i(0)) || any(cell >= MAP_SIZE) {
+        return 0u;
+    }
+    let i = (i32(layer - 1u) * MAP_SIZE.x + cell.x) * MAP_SIZE.y + cell.y;
+    return extractBits(mod_tiles[i >> 1u], u32(i & 1) * 16u, 16u);
+}
+
 @fragment
 fn mod_pixel(in: Input) -> @location(0) vec4f {
     let p = vec2i(in.position.xy);

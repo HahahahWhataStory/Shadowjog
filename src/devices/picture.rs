@@ -111,6 +111,9 @@ pub struct Map {
     /// Both layers, column by column, in the format of the tile maps.
     pub cells: Rc<[u16]>,
     pub scene_id: u16,
+    pub map_id: u16,
+    /// Top source tile for each combined tile, before flips and palette selection.
+    pub sources: Option<Rc<[u16]>>,
     pub effect: Option<crate::scripts::effects::Snapshot>,
     pub camera: [i32; 2],
     /// Windows cover the whole screen, so the sides are black.

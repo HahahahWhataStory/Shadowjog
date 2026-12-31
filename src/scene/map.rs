@@ -30,6 +30,7 @@ struct Part {
 impl Game<'_> {
     /// Load the ground, palettes and both layers of a map.
     pub(crate) fn load_map(&mut self, id: u16) -> Result {
+        self.map_id = id;
         self.set(Field::Temp4(0), id);
         self.devices.elapse(8);
         let entry = Asset::Maps + id.wrapping_mul(3) as u32;

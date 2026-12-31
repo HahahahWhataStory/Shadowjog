@@ -27,6 +27,7 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct Effects {
     scenes: HashMap<u16, (Rc<Art>, Option<Function>)>,
+    maps: HashMap<u16, (Rc<Art>, Option<Function>)>,
     files: HashMap<(PathBuf, Option<PathBuf>), Weak<Art>>,
 }
 
@@ -59,7 +60,17 @@ fn png(path: &Path) -> Result<((u32, u32), Vec<u8>)> {
 }
 
 impl Effects {
-    pub fn register(&mut self, script: &Path, id: u16, options: Table) -> mlua::Result<()> {
+    pub fn has(&self, scene: u16, map: u16) -> bool {
+        self.scenes.contains_key(&scene) || self.maps.contains_key(&map)
+    }
+
+    pub fn register(
+        &mut self,
+        script: &Path,
+        id: u16,
+        by_map: bool,
+        options: Table,
+    ) -> mlua::Result<()> {
         let file = |name: String, kind| sibling(script, &name, kind).map_err(mlua::Error::runtime);
         let path = file(options.get("shader")?, "shader")?;
         let texture = options
@@ -86,7 +97,12 @@ impl Effects {
             self.files.insert(key, Rc::downgrade(&art));
             art
         };
-        self.scenes.insert(id, (art, options.get("update")?));
+        let registry = if by_map {
+            &mut self.maps
+        } else {
+            &mut self.scenes
+        };
+        registry.insert(id, (art, options.get("update")?));
         Ok(())
     }
 }
@@ -95,12 +111,13 @@ fn update(
     lua: &Lua,
     callback: Function,
     game: &mut Game<'_>,
-    scene: u16,
+    (scene, map): (u16, u16),
     camera: [i32; 2],
     snapshot: &mut Snapshot,
 ) -> mlua::Result<()> {
     let ctx = lua.create_table()?;
     ctx.set("scene", scene)?;
+    ctx.set("map", map)?;
     ctx.set("frame", snapshot.frame)?;
     ctx.set("seconds", snapshot.frame as f64 / 60.0988)?;
     ctx.set("camera_x", camera[0])?;
@@ -172,16 +189,22 @@ impl Game<'_> {
         let Some(scripts) = &self.scripts else {
             return Ok(());
         };
-        if scripts.effects.scenes.is_empty() {
+        if scripts.effects.scenes.is_empty() && scripts.effects.maps.is_empty() {
             return Ok(());
         }
         let mut view = None;
         self.devices
-            .change_map(|m| view = Some((m.scene_id, m.camera)));
-        let Some((id, camera)) = view else {
+            .change_map(|m| view = Some((m.scene_id, m.map_id, m.camera)));
+        let Some((id, map, camera)) = view else {
             return Ok(());
         };
-        let Some((art, callback)) = scripts.effects.scenes.get(&id).cloned() else {
+        let Some((art, callback)) = scripts
+            .effects
+            .scenes
+            .get(&id)
+            .or_else(|| scripts.effects.maps.get(&map))
+            .cloned()
+        else {
             return Ok(());
         };
         let mut snapshot = Snapshot {
@@ -194,9 +217,12 @@ impl Game<'_> {
             // The outgoing map can still be fading as the next scene loads.
             self.at_once(|g| {
                 if g.get(Field::Scene(0)) == id {
-                    if let Err(e) = update(&lua, callback, g, id, camera, &mut snapshot) {
+                    if let Err(e) = update(&lua, callback, g, (id, map), camera, &mut snapshot) {
                         eprintln!("Scene {id:03X} effect disabled: {e}");
-                        g.scripts.as_mut().unwrap().effects.scenes.remove(&id);
+                        let effects = &mut g.scripts.as_mut().unwrap().effects;
+                        if effects.scenes.remove(&id).is_none() {
+                            effects.maps.remove(&map);
+                        }
                         g.devices.change_map(|m| m.effect = None);
                     } else {
                         g.devices.change_map(|m| m.effect = Some(snapshot));
@@ -221,17 +247,22 @@ mod tests {
         let script = Path::new("tests/mods/nightfall/nightfall.lua");
         let mut effects = Effects::default();
         lua.scope(|scope| {
-            let register = scope
-                .create_function_mut(|_, (id, options)| effects.register(script, id, options))?;
-            lua.globals().set("register_scene_effect", register)?;
-            lua.load("SCENE = {kitsune_0ab=171, leather_jacket_002=2}")
-                .exec()?;
+            let register = scope.create_function_mut(|_, (id, options)| {
+                effects.register(script, id, true, options)
+            })?;
+            lua.globals().set("register_map_effect", register)?;
+
             lua.load(script).exec()
         })
         .unwrap();
-        let (art, callback) = &effects.scenes[&171];
-        assert!(Rc::ptr_eq(art, &effects.scenes[&2].0));
-        assert_eq!(art.size, (64, 64));
+        let (art, callback) = &effects.maps[&0x5D];
+        assert!(Rc::ptr_eq(art, &effects.maps[&0x63].0));
+        assert_eq!(art.size, (1, 1));
+        assert_eq!(effects.maps.len(), 36);
+        for map in [0x08, 0x2a, 0x3a, 0x46, 0x66] {
+            assert!(effects.has(0, map));
+        }
+        assert!(!effects.has(3, 0x64));
         let sample = |seconds: f64| {
             let ctx = lua.create_table().unwrap();
             ctx.set("seconds", seconds).unwrap();
@@ -243,7 +274,14 @@ mod tests {
         assert_eq!(sample(24.)[0], 1.);
         assert_eq!(sample(48.)[1], 1.);
         assert_eq!(sample(74.), [0., 0., 1., 1.]);
-        assert_eq!(sample(74.), sample(74.));
+        assert_eq!(sample(64.)[3], 0.);
+        assert!(sample(67.)[3] < sample(70.)[3]);
+        assert!(sample(70.)[3] < sample(74.)[3]);
+        assert_eq!(sample(84.)[2], 0.);
+        assert!(sample(84.)[3] > sample(91.)[3]);
+        assert!(sample(91.)[3] > sample(99.)[3]);
+        assert_eq!(sample(100.)[3], 0.);
+        assert_eq!(sample(74.)[2..], sample(115.)[2..]);
     }
 
     #[test]
@@ -257,7 +295,14 @@ mod tests {
         assert_eq!(map.scene_id, 0xab);
         let effect = map.effect.as_ref().unwrap();
         assert_eq!(effect.params[0], [0., 0., 1., 1.]);
-        assert_eq!(effect.params[3], [455., 267., 448., 324.]);
+        assert_eq!(map.map_id, 0x5D);
+        assert_eq!(effect.params[4], [456., 268., 448., 324.]);
+        let tile = map.cells
+            [crate::assets::levels::LAYER + (crate::assets::levels::BORDER + 50) * 64 + 31];
+        assert_eq!(
+            map.sources.as_ref().unwrap()[usize::from(tile & 1023)],
+            0x171f
+        );
     }
 
     #[test]
@@ -267,7 +312,11 @@ mod tests {
         for name in ["../street.wgsl", "missing.wgsl"] {
             let opts = lua.create_table().unwrap();
             opts.set("shader", name).unwrap();
-            assert!(effects.register(Path::new("mod.lua"), 1, opts).is_err());
+            assert!(
+                effects
+                    .register(Path::new("mod.lua"), 1, false, opts)
+                    .is_err()
+            );
         }
         for body in [
             "return {{1,2}}",

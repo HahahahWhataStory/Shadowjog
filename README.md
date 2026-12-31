@@ -147,7 +147,9 @@ For a portrait conversation, see [the registration and reply script](tests/mods/
 
 ### Daylight, weather and lights
 
-Try [Nightfall](tests/mods/nightfall/nightfall.lua) with `cargo run --release -- --mods=tests/mods/nightfall`. Leave the title screen idle for the rainy intersection. The playable street in scene `002` also uses the effect. The sample cycles through a day in 96 seconds, with a separate 41-second rain cycle. Change `day_seconds` or the `shower` function in Lua to set the pace.
+Try [Nightfall](tests/mods/nightfall/nightfall.lua) with `cargo run --release -- --mods=tests/mods/nightfall`. Leave the title screen idle for the rainy intersection. The mod covers 36 outdoor maps across their different entrances. It uses a 96-second day and a separate 41-second storm cycle. Ground darkens and collects reflections over nine seconds, then dries for 16 seconds after the rain stops. Individual impacts create expanding rings in a procedural normal map. The shader uses those normals to bend reflections of visible scenery, actors and streetlights.
+
+Edit `outdoor` to change the map list, `lamps` to position lights, and `weather` to adjust the storm. The cycles follow game time, so entering a building and coming back out keeps the weather in sync.
 
 [Scene effects](src/extract/api/README.md#scene-effects) combine Lua, a [WGSL shader](tests/mods/nightfall/street.wgsl) and an optional PNG. They require GPU rendering and work with the F3 display shaders and widescreen. To capture the intersection, run
 
