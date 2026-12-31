@@ -1,7 +1,8 @@
 //! Physical inputs mapped to the twelve game buttons in host::KEYS order.
+use super::Window;
 use crate::devices::picture::{HEIGHT, MARGIN, WIDTH};
 use crate::host::KEYS;
-use minifb::{Key, MouseButton, Window};
+use minifb::{Key, MouseButton};
 use std::time::{Duration, Instant};
 
 pub const BUTTONS: [&str; 16] = [
@@ -281,16 +282,37 @@ pub(super) struct MenuKeys {
 
 const ENTER: [Key; 2] = [Key::Enter, Key::NumPadEnter];
 
+pub(super) fn shortcut_key_down(window: &Window, key: Key) -> bool {
+    // minifb 0.28 skips both Alt scancodes on Windows.
+    #[cfg(windows)]
+    if matches!(key, Key::LeftAlt | Key::RightAlt) {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetKeyState(key: i32) -> i16;
+        }
+        const VK_LMENU: i32 = 0xa4;
+        const VK_RMENU: i32 = 0xa5;
+        let vk = if key == Key::LeftAlt {
+            VK_LMENU
+        } else {
+            VK_RMENU
+        };
+        // SAFETY: both virtual keys are valid. The high bit means pressed.
+        return unsafe { GetKeyState(vk) < 0 };
+    }
+    window.is_key_down(key)
+}
+
 impl MenuKeys {
-    /// Reserve Enter until release, even if Ctrl is released first. Call
+    /// Reserve Enter until release, even if Alt is released first. Call
     /// before buttons so enter still describes the previous frame.
     pub fn fullscreen(&mut self, enabled: bool, pressed: impl Fn(Key) -> bool) -> bool {
-        let ctrl = pressed(Key::LeftCtrl) || pressed(Key::RightCtrl);
+        let alt = pressed(Key::LeftAlt) || pressed(Key::RightAlt);
         let mut toggle = false;
         for (i, key) in ENTER.into_iter().enumerate() {
             if !pressed(key) {
                 self.fullscreen_enter[i] = false;
-            } else if enabled && ctrl && !self.enter[i] && !self.fullscreen_enter[i] {
+            } else if enabled && alt && !self.enter[i] && !self.fullscreen_enter[i] {
                 self.fullscreen_enter[i] = true;
                 toggle = true;
             }
@@ -417,6 +439,8 @@ impl Rumble {
 #[derive(Default)]
 pub struct Pads {
     slots: u8,
+    #[cfg(target_os = "linux")]
+    controllers: Vec<sdl2::controller::GameController>,
     scan: Option<Instant>,
     #[cfg(windows)]
     others: Option<super::pads::Others>,
@@ -461,6 +485,12 @@ impl Pads {
         }
         self.motors = motors;
         for slot in (0..4).filter(|slot| self.slots & (1 << slot) != 0) {
+            #[cfg(target_os = "linux")]
+            if let Some(pad) = self.controllers.get_mut(slot as usize) {
+                // Bound each pulse even if the game stops polling.
+                let _ = pad.set_rumble(motors[0], motors[1], 250);
+            }
+            #[cfg(not(target_os = "linux"))]
             shake(slot, motors)
         }
         #[cfg(windows)]
@@ -484,6 +514,8 @@ impl Pads {
             .scan
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
         if scan {
+            #[cfg(target_os = "linux")]
+            window.scan_pads(&mut self.controllers);
             self.scan = Some(Instant::now())
         }
         let mut held = 0;
@@ -492,7 +524,14 @@ impl Pads {
             if !scan && self.slots & (1 << slot) == 0 {
                 continue;
             }
-            if let Some(state) = read(slot) {
+            #[cfg(target_os = "linux")]
+            let state = self
+                .controllers
+                .get(slot as usize)
+                .and_then(super::linux::read);
+            #[cfg(not(target_os = "linux"))]
+            let state = read(slot);
+            if let Some(state) = state {
                 self.slots |= 1 << slot;
                 held |= state.buttons();
                 right = further(right, [state.right_x, state.right_y])
@@ -525,7 +564,7 @@ fn read(index: u32) -> Option<State> {
 }
 #[cfg(target_os = "macos")]
 use super::mac::{read, shake};
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn read(_: u32) -> Option<State> {
     None
 }
@@ -539,7 +578,7 @@ fn shake(index: u32, motors: [u16; 2]) {
     // is only read. For a pad that is gone, the call fails.
     unsafe { XInputSetState(index, &motors) };
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn shake(_: u32, _: [u16; 2]) {}
 
 #[derive(Default)]
@@ -599,7 +638,11 @@ fn position(
 pub(super) type Pointer = ((usize, usize), Option<(f32, f32)>);
 #[cfg(target_os = "macos")]
 pub(super) use super::mac::pointer;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub(super) fn pointer(w: &Window) -> Pointer {
+    w.pointer()
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(super) fn pointer(w: &Window) -> Pointer {
     (
         w.get_size(),
@@ -717,9 +760,9 @@ mod tests {
     use super::*;
     #[test]
     fn fullscreen_does_not_start_or_confirm() {
-        for (ctrl, enter) in [
-            (Key::LeftCtrl, Key::Enter),
-            (Key::RightCtrl, Key::NumPadEnter),
+        for (alt, enter) in [
+            (Key::LeftAlt, Key::Enter),
+            (Key::RightAlt, Key::NumPadEnter),
         ] {
             let mut keys = MenuKeys::default();
             let mut frame = |held: &[Key], menu, enabled| {
@@ -727,14 +770,16 @@ mod tests {
                 let toggle = keys.fullscreen(enabled, pressed);
                 (toggle, keys.buttons(&Bindings::default(), menu, pressed, 0))
             };
-            assert_eq!(frame(&[ctrl, enter], false, true), (true, 0));
-            assert_eq!(frame(&[ctrl, enter], true, true), (false, 0));
+            assert_eq!(frame(&[Key::LeftCtrl, enter], true, true), (false, 0x8000));
+            frame(&[], false, true);
+            assert_eq!(frame(&[alt, enter], false, true), (true, 0));
+            assert_eq!(frame(&[alt, enter], true, true), (false, 0));
             assert_eq!(frame(&[enter], true, true), (false, 0));
             assert_eq!(frame(&[], true, true), (false, 0));
             assert_eq!(frame(&[enter], true, true), (false, 0x8000));
-            assert!(!frame(&[ctrl, enter], true, true).0);
+            assert!(!frame(&[alt, enter], true, true).0);
             frame(&[], false, true);
-            assert!(!frame(&[ctrl, enter], false, false).0);
+            assert!(!frame(&[alt, enter], false, false).0);
         }
     }
 

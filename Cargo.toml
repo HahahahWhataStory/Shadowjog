@@ -1,6 +1,6 @@
 [package]
 name = "shadowjog"
-version = "0.1.0"
+version = "0.2.3"
 edition = "2024"
 publish = false
 
@@ -40,3 +40,6 @@ wgpu = { version = "31", default-features = false, features = ["metal"] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sdl2 = { version = "0.38", features = ["raw-window-handle"] }

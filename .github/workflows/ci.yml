@@ -34,3 +34,12 @@ jobs:
       - run: rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: bash .github/linux-build.sh
+      - run: cargo clippy --release --locked --all-targets -- -D warnings

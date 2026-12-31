@@ -5,9 +5,9 @@ use crate::assets::levels::PADDED;
 use crate::devices::picture::{
     ATLAS, HEIGHT, MARGIN, Picture, Row, SHEET_BYTES, SPRITES as COUNT, Sprite, WIDTH,
 };
+use crate::host::Window;
 use crate::render::overlay::Image;
 use crate::render::wide::ROWS;
-use minifb::Window;
 use std::{
     fs, mem,
     path::PathBuf,
@@ -309,11 +309,19 @@ impl Renderer {
     /// Draw into the window, or without one for captures only. The window has
     /// to outlive the renderer.
     pub fn new(window: Option<&Window>, effect: &str) -> Result<Self> {
+        // Concurrent Vulkan probes can crash in the driver on Linux hosts
+        // without GPU access. The game itself opens one renderer at a time.
+        #[cfg(all(test, target_os = "linux"))]
+        static PROBE: Mutex<()> = Mutex::new(());
+        #[cfg(all(test, target_os = "linux"))]
+        let _probe = PROBE.lock().unwrap_or_else(|e| e.into_inner());
         let text = |e: &dyn std::fmt::Display| e.to_string();
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
         let surface = window
             .map(|w| {
+                #[cfg(target_os = "linux")]
+                let w = &w.native;
                 let target = wgpu::SurfaceTargetUnsafe::RawHandle {
                     raw_display_handle: Some(w.display_handle().map_err(|e| text(&e))?.as_raw()),
                     raw_window_handle: w.window_handle().map_err(|e| text(&e))?.as_raw(),

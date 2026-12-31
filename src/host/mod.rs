@@ -14,7 +14,15 @@ use crate::devices::picture::{HEIGHT, WIDTH};
 use crate::render::overlay::{self, Font, Image, Menu, Page};
 use crate::render::renderer::{self, Renderer};
 
-use minifb::{Key, Scale, ScaleMode, Window, WindowOptions};
+use minifb::Key;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::Window;
+#[cfg(not(target_os = "linux"))]
+pub(crate) use minifb::Window;
+#[cfg(not(target_os = "linux"))]
+use minifb::{Scale, ScaleMode, WindowOptions};
 use std::time::{Duration, Instant};
 pub const KEYS: [(Key, &str); 12] = [
     (Key::Z, "B"),
@@ -46,7 +54,7 @@ pub const MENUS: [(Key, &str, u16); 4] = [
 ];
 /// Frames for which a press of the debug or reload key waits for the game to look.
 const PATIENCE: usize = 15;
-const TITLE: &str = "Shadowjog  |  F1: Port Options   Ctrl+Enter: fullscreen   F2: debug   F3: shaders   F5: reload scripts   F8: map editor   Tab: fast   Esc: exit";
+const TITLE: &str = "Shadowjog  |  F1: Port Options   Alt+Enter: fullscreen   F2: debug   F3: shaders   F5: reload scripts   F8: map editor   Tab: fast   Esc: exit";
 
 /// Let the window have as many pixels as it covers. Otherwise Windows stretches
 /// the picture afterwards.
@@ -446,6 +454,9 @@ impl Host {
         if !headless {
             #[cfg(windows)]
             density::declare();
+            #[cfg(target_os = "linux")]
+            let w = Window::new(TITLE)?;
+            #[cfg(not(target_os = "linux"))]
             let mut w = Window::new(
                 TITLE,
                 1024,
@@ -460,6 +471,7 @@ impl Host {
             .map_err(|e| e.to_string())?;
             #[cfg(target_os = "macos")]
             mac::prepare(&w);
+            #[cfg(not(target_os = "linux"))]
             w.set_target_fps(0);
             window = Some(w)
         }
@@ -722,9 +734,13 @@ impl Host {
         if let Some(w) = &self.window {
             mac::fullscreen(w, on);
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        if let Some(w) = &mut self.window {
+            w.fullscreen(on)?;
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         if on {
-            return Err("Fullscreen requires Windows or macOS".into());
+            return Err("Fullscreen is unavailable on this platform".into());
         }
         self.settings.fullscreen = on;
         Ok(())
@@ -1142,6 +1158,9 @@ impl Host {
                         }
                     }
                 }
+                #[cfg(target_os = "linux")]
+                w.draw(&mut self.pixels)?;
+                #[cfg(not(target_os = "linux"))]
                 w.update_with_buffer(&self.pixels, 512, 448)
                     .map_err(|e| e.to_string())?
             }
@@ -1158,7 +1177,11 @@ impl Host {
         let mut toggle_fullscreen = false;
         let wide = self.wide();
         if let Some(w) = &mut self.window {
-            if self.menu.is_none() && w.is_key_pressed(Key::F8, minifb::KeyRepeat::No) {
+            #[cfg(target_os = "linux")]
+            let editor_pressed = w.editor_pressed();
+            #[cfg(not(target_os = "linux"))]
+            let editor_pressed = w.is_key_pressed(Key::F8, minifb::KeyRepeat::No);
+            if self.menu.is_none() && editor_pressed {
                 self.editor_pressed = Some(self.frame)
             }
             escape = w.is_key_down(Key::Escape);
@@ -1173,13 +1196,15 @@ impl Host {
                     .find(|k| !previous.contains(k) && input::keys().contains(k));
                 *previous = held;
             }
-            toggle_fullscreen = self
-                .menu_keys
-                .fullscreen(self.binding.is_none(), |key| w.is_key_down(key));
             #[cfg(target_os = "macos")]
             let active = mac::active(w);
             #[cfg(not(target_os = "macos"))]
             let active = w.is_active();
+            toggle_fullscreen = self
+                .menu_keys
+                .fullscreen(active && self.binding.is_none(), |key| {
+                    input::shortcut_key_down(w, key)
+                });
             let pad = if active && (self.settings.gamepad || self.binding.is_some()) {
                 let last = self.pads.held;
                 let held = self.pads.poll(w);
@@ -1244,9 +1269,12 @@ impl Host {
                 down |= buttons
             }
         }
-        // The green window button and macOS shortcuts also change fullscreen.
-        #[cfg(target_os = "macos")]
+        // The desktop can also change fullscreen.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(w) = &self.window {
+            #[cfg(target_os = "linux")]
+            let fullscreen = w.is_fullscreen();
+            #[cfg(target_os = "macos")]
             let fullscreen = mac::is_fullscreen(w);
             if fullscreen != self.settings.fullscreen {
                 self.settings.fullscreen = fullscreen;
@@ -1381,6 +1409,35 @@ impl Host {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a desktop with a fullscreen-capable window manager"]
+    fn linux_software_fallback() {
+        // Disable Vulkan only in a child so other renderer tests can use it.
+        if std::env::var("VK_DRIVER_FILES").as_deref() != Ok("/dev/null") {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("VK_DRIVER_FILES", "/dev/null")
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "host::tests::linux_software_fallback",
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let mut host = Host::new(false, true, 1).unwrap();
+        host.use_card("sharp").unwrap();
+        assert!(host.renderer.is_none());
+        host.set_fullscreen(true).unwrap();
+        let window = host.window.as_mut().unwrap();
+        assert!(window.is_fullscreen());
+        window.draw(&mut host.pixels).unwrap();
+        host.set_fullscreen(false).unwrap();
+        assert!(!host.window.as_ref().unwrap().is_fullscreen());
+    }
+
     #[test]
     fn enhancements_menu() {
         let mut h = Host::new(true, true, 100).unwrap();
@@ -1446,7 +1503,7 @@ mod tests {
     fn port_options_capture_and_reset() {
         let mut h = Host::new(true, true, 100).unwrap();
         h.port_options();
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             h.use_menu(0x100);
             assert!(h.settings.fullscreen);

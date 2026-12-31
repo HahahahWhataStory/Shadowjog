@@ -4,7 +4,15 @@
 
 ## Run it
 
-For a release build, unzip the archive for your system. On macOS, the universal ZIP supports Apple Silicon and Intel Macs. Open `Play.command` in the extracted folder to keep assets, settings and saves together. On Windows, open `shadowjog.exe`. The first launch asks for your headerless US Shadowrun ROM.
+For a release build, extract the archive for your system. On macOS, the universal ZIP supports Apple Silicon and Intel Macs. Open `Play.command` in the extracted folder to keep assets, settings and saves together. On Windows, open `shadowjog.exe`. The first launch asks for your headerless US Shadowrun ROM.
+
+### Linux
+
+Extract the Linux x86-64 tarball into a writable folder and run `./play.sh`. The launcher keeps assets, mods, settings and saves beside the executable. Paths passed to it are relative to that folder. Run `./shadowjog` directly to use your current working directory instead.
+
+On Ubuntu 24.04, install the runtime libraries with `sudo apt install libsdl2-2.0-0 libasound2t64 libwayland-client0 libwayland-cursor0 libxkbcommon0 libx11-6 libxcursor1 libvulkan1`. Use a Vulkan driver for your GPU to enable widescreen and shaders. If graphics initialization fails, the game falls back to software. Use `./play.sh --software` to force it or `./play.sh --mute` for silent play.
+
+The terminal reports the game window backend. Use `SDL_VIDEODRIVER=wayland ./play.sh` or `SDL_VIDEODRIVER=x11 ./play.sh` to select one explicitly. The editors use separate minifb windows. If the ROM picker does not appear, check your desktop portal or install Zenity. You can also run `./play.sh --extract="/absolute/path/to/Shadowrun.sfc"` and then `./play.sh`.
 
 ### Build from source
 
@@ -13,6 +21,8 @@ Install Rust through rustup. The project selects its Rust version automatically.
 ```sh
 cargo run --release
 ```
+
+On Linux, install the development packages before building. For Ubuntu 24.04 use `sudo apt install build-essential pkg-config libasound2-dev libsdl2-dev libwayland-dev libxkbcommon-dev`. For Arch-based systems use `sudo pacman -S --needed base-devel alsa-lib sdl2-compat wayland libxkbcommon libx11 libxcursor`. Renderer tests require a Vulkan adapter. See [Linux compatibility](docs/linux-compatibility.md) for the test matrix.
 
 On macOS, run this command from the project folder in Terminal. The game uses Metal by default.
 
@@ -53,7 +63,7 @@ Change the keys under **F1 → Keyboard bindings**. On the **Preset** row at the
 
 ## Optional help
 
-On macOS and Windows, press **Ctrl+Enter** or use **F1 → Display** to toggle fullscreen. Open **F1 → Enhancements** for these three options. All are off by default.
+On Linux, macOS and Windows, press **Alt+Enter** (**Option+Return** on Mac keyboards) or use **F1 → Display** to toggle fullscreen. Open **F1 → Enhancements** for these three options. All are off by default.
 
 - **Instant text** shows text immediately.
 - **New topics are bold**: under **Ask about**, a topic is bold while the person has a reply of their own to it that you have not heard. What you have heard is kept in each saved game, in a part of the slot that the original does not use. Topics are not marked in conversations that a mod adds.
@@ -71,6 +81,8 @@ To find out what works, the game runs the item's script without its effects each
 - **Shadowrunner stat fix**: whoever loses the weapon in hand goes back to their default weapon with its proper type, power and accuracy.
 
 ## Controllers
+
+On Linux, the game uses SDL2 controller mappings and Xbox button names. Connect up to four pads over USB or Bluetooth. Rumble depends on device and driver support. If a pad is missing, check that your user can access the device and that SDL recognizes its mapping.
 
 On macOS, connect your controller over Bluetooth or USB. The game reads controllers that macOS exposes through the Game Controller extended gamepad profile. The bindings use Xbox button names. Menu and Options map to Start and Back. Rumble requires controller haptics support.
 
@@ -90,6 +102,8 @@ Run these commands in PowerShell from the folder containing this README and `Car
 New-Item -ItemType Directory -Force workshop/mods, workshop/patches
 cargo run --release -- --mods=workshop/mods --patches=workshop/patches --save=workshop/test.srm
 ```
+
+On Linux, create the folders with `mkdir -p workshop/mods workshop/patches` and use the same Cargo command.
 
 Use the second command again after changing a Lua file. Run without the three options to return to your usual game. Keep the workshop files together if you save in a custom room.
 
