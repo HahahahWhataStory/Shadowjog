@@ -99,7 +99,7 @@ Set `meshes = true` in the options to read the surface meshes of the map. The wo
 
 | WGSL name | Meaning |
 |---|---|
-| `map_surface(world)` | `Surface` with `face`, `normal` and `position` of a map pixel. Faces are 0 empty, 1 no mesh, 2 top, 3 wall toward smaller `x`, 4 wall toward smaller `y`, 5 card and 6 sloping stair rail. |
+| `map_surface(world)` | `Surface` with `face`, `normal` and `position` of a map pixel. Faces are 0 empty, 1 no mesh, 2 top, 3 wall toward smaller `x`, 4 wall toward smaller `y`, 5 card, fence or plant and 6 sloping stair rail. |
 | `mesh_blocks(origin, to)` | Whether scenery blocks a light ray between two points. Wire partitions, railings and plants use the visible pixels of their artwork. |
 | `actor_blocks(origin, to, stands, mask)` | Whether the drawn pixels of an actor are between two points. `stands` is its world position and `mask` its number from Lua. |
 | `actor_mask(mask, offset)` | Whether an actor is drawn at a pixel offset, an integer vector, from where it stands |

@@ -569,14 +569,15 @@ fn hit(e: &Entry, x: usize, y: usize, slack: f32) -> Option<(f32, Face, [f32; 3]
     let inside = |v: f32, i: usize| (low[i]..=high[i]).contains(&v);
     if e.value == FENCE {
         let along_x = b[3] - b[0] > b[4] - b[1];
-        let (px, face) = if along_x {
-            (b[1] - d, Face::Left)
-        } else {
-            (b[0], Face::Right)
-        };
+        let px = if along_x { b[1] - d } else { b[0] };
         let at = [px, px + d, up - px - d / 2.];
         let along = usize::from(!along_x);
-        return (inside(at[along], along) && inside(at[2], 2)).then_some((px + at[1], face, at));
+        // Bars and wire are round, so light grazing the plane still reaches them.
+        return (inside(at[along], along) && inside(at[2], 2)).then_some((
+            px + at[1],
+            Face::Card,
+            at,
+        ));
     }
     if matches!(e.value, CARD | PLANT) {
         let sum = (low[0] + high[0] + low[1] + high[1]) / 2.;
@@ -915,28 +916,20 @@ mod tests {
     #[test]
     fn railings_follow_both_axes() {
         let saved = decode(9, crate::assets::patches::bundled_mesh(9).unwrap()).unwrap();
-        for (boxes, face) in [
-            (
-                [
-                    [501, 304, 64, 506, 336, 73],
-                    [501, 336, 64, 506, 368, 73],
-                    [501, 368, 64, 506, 400, 73],
-                    [501, 400, 64, 506, 432, 73],
-                    [501, 432, 64, 506, 464, 73],
-                ]
-                .to_vec(),
-                Face::Right,
-            ),
-            (
-                [
-                    [392, 477, 64, 424, 482, 73],
-                    [408, 477, 64, 440, 482, 73],
-                    [440, 477, 64, 472, 482, 73],
-                    [472, 477, 64, 504, 482, 73],
-                ]
-                .to_vec(),
-                Face::Left,
-            ),
+        for boxes in [
+            vec![
+                [501, 304, 64, 506, 336, 73],
+                [501, 336, 64, 506, 368, 73],
+                [501, 368, 64, 506, 400, 73],
+                [501, 400, 64, 506, 432, 73],
+                [501, 432, 64, 506, 464, 73],
+            ],
+            vec![
+                [392, 477, 64, 424, 482, 73],
+                [408, 477, 64, 440, 482, 73],
+                [440, 477, 64, 472, 482, 73],
+                [472, 477, 64, 504, 482, 73],
+            ],
         ] {
             let fence = &derive(boxes, vec![])[1..];
             assert!(fence.iter().all(|e| e.value == FENCE));
@@ -956,7 +949,7 @@ mod tests {
             let column = (y - x) as i32 + 384 + 8 * BORDER as i32;
             let row = 768 - ((x + y) / 2.) as i32 - 70;
             let (_, found, at) = hit(whole, column as usize, row as usize, 0.).unwrap();
-            assert_eq!(found, face);
+            assert_eq!(found, Face::Card);
             assert!((at[0] - x).abs() < 2. && (at[1] - y).abs() < 2. && (at[2] - 70.).abs() < 2.);
         }
     }
