@@ -7,6 +7,8 @@ use super_sabicom::context::Timing;
 
 pub const WIDTH: usize = 256;
 pub const HEIGHT: usize = 224;
+/// Room for a 52-pixel reflection and its source above the ground, plus blur.
+pub const REFLECTION_TOP: i32 = 112;
 /// Present all 400 source columns at 16:9 in a window. Raw captures keep square pixels.
 pub fn display_width(wide: bool) -> f32 {
     if wide {
@@ -121,6 +123,8 @@ pub struct Map {
     /// Sprites beside the screen, each with the number of the game's sprite
     /// that comes after it.
     pub sprites: Vec<(u32, Sprite)>,
+    /// Actor parts in draw order, including those above the visible frame.
+    pub actors: Vec<Sprite>,
 }
 #[derive(Clone)]
 pub struct Picture {
@@ -252,6 +256,10 @@ impl Recorder {
     /// Give the sprites beside the screen their places between the others.
     fn beside(&self, mut map: Map) -> Map {
         let select = u32::from(self.now.sprite_tiles) << 16;
+        for (i, sprite) in map.actors.iter_mut().enumerate() {
+            sprite.look |= select;
+            sprite.rank = i as u32;
+        }
         let (mut last, mut count) = (0, 0);
         for (slot, s) in &mut map.sprites {
             count = if *slot == last { count + 1 } else { 1 };

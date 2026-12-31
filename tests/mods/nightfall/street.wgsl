@@ -50,17 +50,25 @@ fn ripple_normal(world: vec2f, rain: f32) -> vec3f {
     return normalize(vec3f(slope, 1.0));
 }
 
-// Mirror the visible scene around the nearest contact with the ground.
-// Keep the original display layers out of the reflection.
-fn reflection(p: vec2i, world: vec2f, shift: vec2i) -> vec3f {
-    for (var h = 2; h <= min(52, p.y); h += 2) {
-        let above = p - vec2i(0, h);
-        let kind = info_at(above).x;
-        if kind == 3u || kind == BACKDROP { break; }
+// A small bilinear blur spreads out with distance from the contact point.
+fn blurred_world(p: vec2f, distance: f32) -> vec3f {
+    let radius = vec2f(0.65, 0.45) + vec2f(1.0, 0.65) * distance;
+    let other = radius * vec2f(1.0, -1.0);
+    return world_color(p) * 0.36
+        + (world_color(p + radius) + world_color(p - radius)
+        + world_color(p + other) + world_color(p - other)) * 0.16;
+}
+
+// Search the map and actor image, including the area above the viewport.
+// The pointer, health bar and menus are never drawn into this image.
+fn reflection(p: vec2i, world: vec2f, shift: vec2f) -> vec3f {
+    for (var h = 2; h <= 52; h += 2) {
+        let kind = world_layer(p - vec2i(0, h));
+        if kind == BACKDROP { break; }
         if kind == SPRITE || surface(map_tile(world - vec2f(0.0, f32(h)), kind)) == 0.0 {
-            let sample_at = p - vec2i(0, 2 * h) + shift;
-            if any(sample_at != inside_scene(sample_at)) || info_at(sample_at).x == 3u { break; }
-            return scene_at(sample_at) * (1.0 - smoothstep(4.0, 52.0, f32(h)));
+            let source = vec2f(p - vec2i(0, 2 * h)) + shift;
+            let fade = smoothstep(4.0, 52.0, f32(h));
+            return blurred_world(source, fade) * (1.0 - fade);
         }
     }
     return vec3f(0.0);
@@ -84,6 +92,7 @@ fn shade(p: vec2i, world: vec2f, color: vec3f) -> vec3f {
     let night = vec3f(0.40, 0.49, 0.76);
     let sun = mix(night, vec3f(1.0), sky.x) + vec3f(0.27, 0.08, -0.07) * sky.y;
     var c = color * sun * (1.0 - 0.18 * sky.z);
+    let multiplier = game.params[1].y;
     let material = surface(map_tile(world, layer.x));
     var wet = material * sky.w;
     var shift = vec2f(0.0);
@@ -92,12 +101,15 @@ fn shade(p: vec2i, world: vec2f, color: vec3f) -> vec3f {
         wet *= 0.32 + 0.68 * smoothstep(0.12, 0.89, pooling(world) + sky.w * 0.22);
         let n = ripple_normal(world, sky.z);
         shift = vec2f((grain - 0.5) * 5.0, 0.0) + n.xy * vec2f(14.0, 8.0);
-        let mirrored = reflection(p, world, vec2i(round(shift)));
+        var mirrored = vec3f(0.0);
+        if multiplier > 0.0 {
+            mirrored = multiplier * reflection(p, world, shift);
+        }
         let sheen = vec3f(0.40, 0.59, 0.95) * (0.046 + 0.027 * grain + 0.48 * max(0.0, n.y - n.x) + 0.35 * (1.0 - n.z));
         c = c * (1.0 - wet * 0.32) + wet * (sheen + mirrored * sun * 0.68);
     }
     for (var i = 0; i < i32(game.params[1].x); i++) {
-        let light = lamp(world, game.params[2 + i], wet, shift.x, grain);
+        let light = lamp(world, game.params[2 + i], wet * multiplier, shift.x, mix(0.5, grain, 0.68));
         c += light * (1.0 - sky.x) * (0.45 + color);
     }
     let falling = vec2f(world.x + world.y * 0.18, world.y - 133.0 * frame.time);

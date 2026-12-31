@@ -19,6 +19,23 @@ fn map_tile(world: vec2f, layer: u32) -> u32 {
     return extractBits(mod_tiles[i >> 1u], u32(i & 1) * 16u, 16u);
 }
 
+// Coordinates are relative to the screen. Negative rows are valid up to
+// the top of the extra map area. The border outside that area is empty.
+@group(1) @binding(3) var world_scene: texture_2d<f32>;
+
+fn world_offset() -> vec2i {
+    return vec2i(0, i32(textureDimensions(world_scene).y) - i32(SIZE.y));
+}
+fn world_layer(p: vec2i) -> u32 {
+    let q = p + world_offset();
+    if any(q < vec2i(0)) || any(q >= vec2i(textureDimensions(world_scene))) { return BACKDROP; }
+    return u32(round(textureLoad(world_scene, q, 0).a * 255.0));
+}
+fn world_color(p: vec2f) -> vec3f {
+    let uv = (p + vec2f(world_offset()) + 0.5) / vec2f(textureDimensions(world_scene));
+    return textureSampleLevel(world_scene, smooth_sampler, uv, 0.0).rgb;
+}
+
 @fragment
 fn mod_pixel(in: Input) -> @location(0) vec4f {
     let p = vec2i(in.position.xy);

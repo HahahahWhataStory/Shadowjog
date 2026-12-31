@@ -4,7 +4,7 @@
 use crate::Game;
 use crate::Result;
 use crate::assets::Place;
-use crate::devices::picture::{MARGIN, Map, Sprite, WIDTH};
+use crate::devices::picture::{MARGIN, Map, REFLECTION_TOP, Sprite, WIDTH};
 use crate::state::Field;
 use crate::state::tables::*;
 use std::collections::BTreeSet;
@@ -65,6 +65,7 @@ impl Game<'_> {
                 camera,
                 covered: false,
                 sprites: vec![],
+                actors: vec![],
             }));
             Ok(())
         })
@@ -86,8 +87,8 @@ impl Game<'_> {
         let parts = self.actor_parts(a, frame, false);
         self.beside.extend(parts.into_iter().map(|s| (slot, s)))
     }
-    /// The parts of an actor's picture on the game's screen, or beside it.
-    fn actor_parts(&mut self, a: u32, frame: u16, inside: bool) -> Vec<Sprite> {
+    /// Either the missing sides, or the whole actor for the UI-free reflection image.
+    pub(crate) fn actor_parts(&mut self, a: u32, frame: u16, whole: bool) -> Vec<Sprite> {
         let data = Place::frame(frame);
         let layout = self.rom.at(data);
         let (cols, rows) = ((layout[2] & 15) as i32, (layout[2] >> 4) as i32);
@@ -104,7 +105,16 @@ impl Game<'_> {
         let palette = self.get(Field::PaletteSlot(palette as u32)) as u8;
         let layer = self.get(Field::Layer(a));
         let mut tile = self.get(Field::FirstSprite(a));
-        let sides = -MARGIN - 16..WIDTH as i32 + MARGIN;
+        let visible = |x: i32, y: i32| {
+            if whole {
+                (-MARGIN - 16..WIDTH as i32 + MARGIN).contains(&x)
+                    && (-REFLECTION_TOP - 16..224).contains(&y)
+            } else {
+                !(-8..248).contains(&x)
+                    && (-MARGIN - 16..WIDTH as i32 + MARGIN).contains(&x)
+                    && (-8..216).contains(&y)
+            }
+        };
         let (mut bodies, mut covers) = (vec![], BTreeSet::new());
         for i in 0..cols * rows {
             let look = layout[3 + i as usize];
@@ -116,7 +126,7 @@ impl Game<'_> {
             let (col, row) = (i / rows, i % rows);
             let x = place.x - scroll[0] + 16 * col;
             let y = place.y - scroll[1] + 16 * row;
-            if (-8..248).contains(&x) != inside || !sides.contains(&x) || !(-8..216).contains(&y) {
+            if !visible(x, y) {
                 continue;
             }
             let near = match layer {
@@ -131,12 +141,12 @@ impl Game<'_> {
         // first in the list, so the map shows where they are.
         let covers = covers.into_iter().filter_map(|(column, row, tile)| {
             let [x, y] = [8 * column - scroll[0], 8 * row - scroll[1]];
-            ((0..248).contains(&x) == inside && (0..216).contains(&y)).then_some((
-                x,
-                y,
-                8,
-                tile | 256,
-            ))
+            (if whole {
+                visible(x, y)
+            } else {
+                !(0..248).contains(&x) && (0..216).contains(&y)
+            })
+            .then_some((x, y, 8, tile | 256))
         });
         let parts = covers.chain(bodies).map(|(x, y, size, look)| Sprite {
             x,

@@ -88,6 +88,10 @@ impl Game<'_> {
         self.set(Field::SpriteOutput(0), 4);
         self.beside.clear();
         let list = self.host.wide();
+        let mut reflect = false;
+        self.devices
+            .change_map(|map| reflect = map.sources.is_some());
+        let mut actors = Vec::new();
         self.drawing_time(2600)?;
         for i in (0..size).step_by(2).rev() {
             let actor = self.get(Field::Active(i)) as u32;
@@ -101,9 +105,14 @@ impl Game<'_> {
                     0
                 };
                 self.project_sprite(actor, frame)?;
-                if self.host.wide() {
+                if list || reflect {
                     self.at_once(|g| {
-                        g.beside_screen(actor, frame, slot.into());
+                        if list {
+                            g.beside_screen(actor, frame, slot.into());
+                        }
+                        if reflect {
+                            actors.extend(g.actor_parts(actor, frame, true));
+                        }
                         Ok(())
                     })?
                 }
@@ -114,6 +123,9 @@ impl Game<'_> {
             SPRITES.set(self, offset + 1, 0xf0)
         }
         self.drawing_time(2400)?;
+        if reflect {
+            self.devices.change_map(|map| map.actors = actors);
+        }
         let ready = self.get(Field::SpritesPending(0));
         self.set(Field::SpritesPending(0), ready.wrapping_add(1));
         Ok(())

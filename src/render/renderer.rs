@@ -3,7 +3,8 @@
 //! in the shaders folder are loaded again when they change.
 use crate::assets::levels::PADDED;
 use crate::devices::picture::{
-    ATLAS, HEIGHT, MARGIN, Picture, Row, SHEET_BYTES, SPRITES as COUNT, Sprite, WIDTH,
+    ATLAS, HEIGHT, MARGIN, Picture, REFLECTION_TOP, Row, SHEET_BYTES, SPRITES as COUNT, Sprite,
+    WIDTH,
 };
 use crate::host::Window;
 use crate::render::overlay::Image;
@@ -55,13 +56,16 @@ struct Layers {
     scene: wgpu::Texture,
     background: wgpu::Texture,
     info: wgpu::Texture,
+    world: wgpu::Texture,
 }
 impl Layers {
     fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, margin: i32) -> Self {
         let size = (width(margin), HEIGHT as u32);
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
         let target = |format| texture(device, size, format, usage);
-        let sprites = view(&target(SPRITES));
+        // The sprite and depth targets are reused for the taller reflection pass.
+        let tall = (size.0, size.1 + REFLECTION_TOP as u32);
+        let sprites = view(&texture(device, tall, SPRITES, usage));
         Self {
             sprite_group: group(
                 device,
@@ -69,7 +73,8 @@ impl Layers {
                 vec![wgpu::BindingResource::TextureView(&sprites)],
             ),
             sprites,
-            depth: view(&texture(device, size, DEPTH, wgpu::TextureUsages::empty())),
+            depth: view(&texture(device, tall, DEPTH, wgpu::TextureUsages::empty())),
+            world: texture(device, tall, SCENE, usage),
             scene: target(SCENE),
             background: target(SCENE),
             info: target(INFO),
@@ -122,6 +127,7 @@ pub struct Renderer {
     sprite_layout: wgpu::BindGroupLayout,
     draw_sprites: wgpu::RenderPipeline,
     compose: wgpu::RenderPipeline,
+    compose_world: wgpu::RenderPipeline,
 
     /// Columns on each side of the game's screen.
     margin: i32,
@@ -402,7 +408,16 @@ impl Renderer {
             &[uniform, float, float, uint, float, sampler, sampler],
         );
 
-        let module = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "const EXTRA_ROWS = {REFLECTION_TOP}i;\nconst BORDER = {MARGIN}i;\n{}",
+                    include_str!("scene.wgsl")
+                )
+                .into(),
+            ),
+        });
         let draw_sprites = pipeline(
             &device,
             &module,
@@ -417,6 +432,14 @@ impl Renderer {
             ["whole", "compose"],
             &[&data_layout, &sprite_layout],
             &[SCENE, SCENE, INFO],
+            false,
+        );
+        let compose_world = pipeline(
+            &device,
+            &module,
+            ["whole", "compose_world"],
+            &[&data_layout, &sprite_layout],
+            &[SCENE],
             false,
         );
         let overlay_layout = layout(&device, both, &[float]);
@@ -437,7 +460,7 @@ impl Renderer {
             })
         });
         let mut renderer = Self {
-            mod_layout: layout(&device, both, &[uniform, float, read]),
+            mod_layout: layout(&device, both, &[uniform, float, read, float]),
             mod_tiles: buffer(&device, 4 * PADDED * ROWS, storage),
             mod_frame: buffer(&device, 16, wgpu::BufferUsages::UNIFORM),
             mod_data: buffer(&device, 16 * 33, wgpu::BufferUsages::UNIFORM),
@@ -448,7 +471,7 @@ impl Renderer {
             palettes: buffer(&device, 512, storage),
             sprites: buffer(
                 &device,
-                (COUNT + BESIDE) * mem::size_of::<Sprite>(),
+                (COUNT + 2 * BESIDE) * mem::size_of::<Sprite>(),
                 wgpu::BufferUsages::VERTEX,
             ),
             loaded: None,
@@ -461,6 +484,7 @@ impl Renderer {
             sprite_layout,
             draw_sprites,
             compose,
+            compose_world,
             frame: buffer(&device, 16, wgpu::BufferUsages::UNIFORM),
             samplers,
             effect_layout,
@@ -664,9 +688,9 @@ impl Renderer {
             && !map.covered
             && (self.margin > 0 || map.effect.is_some())
         {
+            let [x, y] = map.camera;
+            head = [self.margin, 1, x, y];
             if self.margin > 0 {
-                let [x, y] = map.camera;
-                head = [self.margin, 1, x, y];
                 sprites.extend(map.sprites.iter().take(BESIDE).map(|s| s.1));
             }
             let cells = &map.cells;
@@ -683,6 +707,17 @@ impl Renderer {
                 self.loaded_map = Some(cells.clone())
             }
         }
+        let screen_count = sprites.len() as u32;
+        let world = picture
+            .map
+            .as_ref()
+            .filter(|m| !m.covered && m.effect.is_some());
+        if let Some(map) = world {
+            sprites.extend(map.actors.iter().take(BESIDE).map(|s| Sprite {
+                y: s.y + REFLECTION_TOP,
+                ..*s
+            }));
+        }
         queue.write_buffer(&self.wide, 0, bytemuck::cast_slice(&head));
         queue.write_buffer(&self.sprites, 0, bytemuck::cast_slice(&sprites));
         let data = group(
@@ -694,7 +729,7 @@ impl Renderer {
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let layers = &self.layers;
-        {
+        let draw_sprites = |encoder: &mut wgpu::CommandEncoder, instances| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[clear(&layers.sprites)],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -710,8 +745,9 @@ impl Renderer {
             pass.set_pipeline(&self.draw_sprites);
             pass.set_bind_group(0, &data, &[]);
             pass.set_vertex_buffer(0, self.sprites.slice(..));
-            pass.draw(0..4, 0..sprites.len() as u32)
-        }
+            pass.draw(0..4, instances)
+        };
+        draw_sprites(&mut encoder, 0..screen_count);
         {
             let targets = [&layers.scene, &layers.background, &layers.info].map(view);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -719,6 +755,18 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.compose);
+            pass.set_bind_group(0, &data, &[]);
+            pass.set_bind_group(1, &layers.sprite_group, &[]);
+            pass.draw(0..3, 0..1)
+        }
+        if world.is_some() {
+            draw_sprites(&mut encoder, screen_count..sprites.len() as u32);
+            let output = view(&layers.world);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[clear(&output)],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.compose_world);
             pass.set_bind_group(0, &data, &[]);
             pass.set_bind_group(1, &layers.sprite_group, &[]);
             pass.draw(0..3, 0..1)
@@ -735,6 +783,7 @@ impl Renderer {
                 self.mod_data.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&texture_view),
                 self.mod_tiles.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&view(&self.layers.world)),
             ],
         );
         let output = texture(
@@ -1254,6 +1303,7 @@ mod tests {
             cells: cells.into(),
             covered: false,
             sprites: vec![],
+            actors: vec![],
             effect: Some(effect),
         });
         for wide in [false, true] {
@@ -1276,6 +1326,110 @@ mod tests {
             true,
         )
         .unwrap();
+    }
+    #[test]
+    fn wet_ground_reflects_offscreen_actors_but_not_ui() {
+        use crate::{devices::picture::Map, scripts::effects::Snapshot};
+        let mut r = Renderer::new(None, "sharp").unwrap();
+        let mut picture = Picture::default();
+        for (y, row) in picture.rows.iter_mut().enumerate() {
+            row.brightness = 15;
+            row.mode = 9;
+            row.main_layers = 0x15;
+            row.tiles[0] = 1;
+            row.maps = [4, 0, 8, 0];
+            row.scroll[2][1] = y as u16;
+        }
+        let mut memory = vec![0; SHEET_BYTES];
+        for cell in memory[2048..4096].chunks_exact_mut(2) {
+            cell[0] = 1;
+        }
+        // A black road, a red actor, a green pointer and blue window tiles.
+        let mut atlas = vec![0; ATLAS];
+        atlas[257 * 64..258 * 64].fill(1);
+        for id in [0, 1, 16, 17] {
+            atlas[id * 64..(id + 1) * 64].fill(1);
+        }
+        atlas[2 * SHEET_BYTES + 128..2 * SHEET_BYTES + 192].fill(2);
+        picture.atlas = atlas.into();
+        picture.memory = memory.clone().into();
+        picture.colors[129] = 31;
+        picture.colors[145] = 31 << 5;
+        picture.colors[2] = 31 << 10;
+        let mut sources = vec![0; 1024];
+        sources[1] = 0x171f;
+        let mut cells = vec![0; 2 * PADDED * ROWS];
+        cells[..PADDED * ROWS].fill(1);
+        let mut params = [[0.; 4]; 32];
+        params[0] = [1., 0., 0., 1.];
+        params[1][1] = 1.;
+        let actor = Sprite {
+            x: 64,
+            y: -18,
+            size: 16,
+            look: 0x3000,
+            rank: 0,
+            shader: 0,
+        };
+        picture.map = Some(Map {
+            scene_id: 0xab,
+            map_id: 0x5d,
+            camera: [0, 80],
+            cells: cells.into(),
+            sources: Some(sources.into()),
+            covered: false,
+            sprites: vec![],
+            actors: vec![actor],
+            effect: Some(Snapshot {
+                art: Rc::new(Art {
+                    name: "nightfall".into(),
+                    source: include_str!("../../tests/mods/nightfall/street.wgsl").into(),
+                    size: (1, 1),
+                    rgba: vec![0; 4],
+                }),
+                frame: 1,
+                params,
+            }),
+        });
+        let mut render = |p: &Picture| {
+            r.present(p, 1, (0, 0)).unwrap();
+            assert!(r.mod_active);
+            r.capture(1).unwrap().2
+        };
+        let pixel = |x: usize, y: usize| 3 * 4 * (y * 4 * WIDTH + x);
+        let above = render(&picture);
+        let at = pixel(72, 4);
+        assert!(above[at] > above[at + 1] + 30);
+        // Pan up 32 rows so the same actor is back in view.
+        let map = picture.map.as_mut().unwrap();
+        map.camera[1] -= 32;
+        map.actors[0].y += 32;
+        let visible = render(&picture);
+        assert_eq!(above[at], visible[pixel(72, 36)]);
+        // Draw the cursor and layer 3 over the road. Only the UI itself changes.
+        picture.sprites.push(Sprite {
+            x: 112,
+            y: 16,
+            look: 0x3200,
+            ..actor
+        });
+        let window = 4096 + 2 * (2 * 32 + 20);
+        memory[window..window + 2].copy_from_slice(&0x2002u16.to_le_bytes());
+        picture.memory = memory.into();
+        let ui = render(&picture);
+        assert_ne!(visible[pixel(115, 20) + 1], ui[pixel(115, 20) + 1]);
+        assert_ne!(visible[pixel(162, 20) + 2], ui[pixel(162, 20) + 2]);
+        assert!(visible[pixel(0, 32)..] == ui[pixel(0, 32)..]);
+        picture
+            .map
+            .as_mut()
+            .unwrap()
+            .effect
+            .as_mut()
+            .unwrap()
+            .params[1][1] = 0.;
+        let disabled = render(&picture);
+        assert!(disabled[pixel(72, 36)] + 30 < visible[pixel(72, 36)]);
     }
     #[test]
     fn effects_compile_and_draw() {

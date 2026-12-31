@@ -57,7 +57,7 @@ struct SpritePoint {
 @vertex
 fn sprite_corner(@builtin(vertex_index) i: u32, s: Sprite) -> SpritePoint {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u)) * f32(s.source.x);
-    let middle = vec2f(128.0 + f32(wide.margin), 112.0);
+    let middle = vec2f(128.0 + f32(wide.margin), 112.0 + 0.5 * f32(EXTRA_ROWS));
     let p = (vec2f(s.position) + vec2f(f32(wide.margin), 0.0) + corner) / middle - 1.0;
     var out: SpritePoint;
     out.position = vec4f(p.x, -p.y, (f32(s.source.z) + 0.5) / 32768.0, 1.0);
@@ -106,9 +106,9 @@ fn background(i: u32, pairs: u32, x: u32) -> u32 {
 }
 /// The same for a layer of the scene's map, at any distance from the screen.
 fn map_pixel(i: u32, x: i32, y: i32) -> u32 {
-    let p = wide.camera + vec2i(x + wide.margin, y + 1);
+    let p = wide.camera + vec2i(x + BORDER, y + 1);
     let cell = p >> vec2u(3u);
-    let columns = 96 + 2 * (wide.margin / 8);
+    let columns = 96 + 2 * (BORDER / 8);
     if any(p < vec2i(0)) || cell.x >= columns || cell.y >= 64 {
         return 0u;
     }
@@ -310,4 +310,22 @@ fn compose(@builtin(position) at: vec4f) -> Layers {
         kind = 5u;
     }
     return Layers(vec4f(color, 1.0), vec4f(behind, 1.0), vec4u(kind, shown.depth, shown.color, line.display & 15u));
+}
+
+// Build an independent reflection source from map cells and actor parts.
+// No windows, display masks, menu sprites or pointer enter this image.
+// Alpha encodes the layer at the pixel, including above the visible frame.
+@fragment
+fn compose_world(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let x = i32(at.x) - wide.margin;
+    let y = i32(at.y) - EXTRA_ROWS;
+    line = rows[u32(max(0, y))];
+    var layers = array<u32, 5>();
+    layers[0] = map_pixel(0u, x, y);
+    layers[1] = map_pixel(1u, x, y);
+    layers[4] = textureLoad(sprite_layer, vec2i(at.xy), 0).x;
+    let shown = front(layers, 19u);
+    if shown.kind == BACKDROP { return vec4f(0.0); }
+    let kind = min(5u, shown.kind + 1u);
+    return vec4f(vec3f(shade(shown)) / 31.0, f32(kind) / 255.0);
 }

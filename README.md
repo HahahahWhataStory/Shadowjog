@@ -147,7 +147,9 @@ For a portrait conversation, see [the registration and reply script](tests/mods/
 
 ### Daylight, weather and lights
 
-Try [Nightfall](tests/mods/nightfall/nightfall.lua) with `cargo run --release -- --mods=tests/mods/nightfall`. Leave the title screen idle for the rainy intersection. The mod covers 36 outdoor maps across their different entrances. It uses a 96-second day and a separate 41-second storm cycle. Ground darkens and collects reflections over nine seconds, then dries for 16 seconds after the rain stops. Individual impacts create expanding rings in a procedural normal map. The shader uses those normals to bend reflections of visible scenery, actors and streetlights.
+Try [Nightfall](tests/mods/nightfall/nightfall.lua) with `cargo run --release -- --mods=tests/mods/nightfall`. Leave the title screen idle for the rainy intersection. The mod covers 36 outdoor maps across their different entrances. It uses a 96-second day and a separate 41-second storm cycle. Ground darkens and collects reflections over nine seconds, then dries for 16 seconds after the rain stops. Individual impacts create expanding rings in a procedural normal map. The shader uses those normals to bend soft reflections of scenery, actors and streetlights.
+
+Set `reflection_multiplier` near the top of `nightfall.lua` to adjust the intensity. Try `0.5` for half strength or `1.5` for stronger reflections. The default is `1.0`. At `0`, wetness, ripples and direct light remain. The renderer includes 112 rows above the screen so reflections persist as their sources scroll out of sight. The health bar, cursor and menus are excluded.
 
 Edit `outdoor` to change the map list, `lamps` to position lights, and `weather` to adjust the storm. The cycles follow game time, so entering a building and coming back out keeps the weather in sync.
 

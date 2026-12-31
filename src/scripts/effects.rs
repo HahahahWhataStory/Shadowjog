@@ -296,6 +296,8 @@ mod tests {
         let effect = map.effect.as_ref().unwrap();
         assert_eq!(effect.params[0], [0., 0., 1., 1.]);
         assert_eq!(map.map_id, 0x5D);
+        assert!(!map.actors.is_empty());
+        assert_eq!(effect.params[1][1], 1.0);
         assert_eq!(effect.params[4], [456., 268., 448., 324.]);
         let tile = map.cells
             [crate::assets::levels::LAYER + (crate::assets::levels::BORDER + 50) * 64 + 31];

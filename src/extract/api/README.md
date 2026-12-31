@@ -83,7 +83,11 @@ Define `shade` as above. The engine supplies the fragment entry point, protects 
 | `info_at(p)` | Layer, depth, palette index and brightness. Check `.x == SPRITE` to skip reflections on actors. |
 | `scene_at(p)`, `textureLoad(background, p, 0).rgb` | Original color with and without sprites |
 | `map_tile(world, layer)` | Top source tile ID of the 8×8 cell in map layer 1 or 2, ignoring flips and palette. Returns zero for other layers and out-of-bounds cells. |
+| `world_layer(p)` | Map layer, `SPRITE` or `BACKDROP` at integer screen coordinates in a separate image of the map and actors |
+| `world_color(vec2f(p))` | Bilinear RGB sample of that image before display lighting. Integer positions are pixel centers. |
 | `art` | Optional PNG texture, or a transparent pixel by default |
+
+For reflections, sample `world_color` and `world_layer` with screen coordinates. Both include 112 extra rows above the screen, down to `p.y == -112`. The renderer draws map cells and actor parts into this image without the health bar, pointer, windows or menus. Apply the desired lighting in your shader. The horizontal range matches the current screen width.
 
 For surface effects, use `map_tile(world, info_at(p).x)` to identify the visible map layer. For instance, source tile `0x171fu` is asphalt. The source ID describes the top graphic in a combined cell, so a partially transparent graphic can also mask the ground beneath it. The editor displays combined tile numbers, which can differ between maps.
 
