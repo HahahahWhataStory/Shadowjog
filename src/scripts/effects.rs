@@ -509,6 +509,15 @@ mod tests {
             evaluate(&lua, callback.clone().unwrap(), ctx, &mut params).unwrap();
             params[0]
         };
+        // The lamps of the alley stand on the ground, which has no kerbs.
+        let ctx = lua.create_table().unwrap();
+        ctx.set("map", 0x63).unwrap();
+        ctx.set("seconds", 74.).unwrap();
+        let mut alley = [[0.; 4]; PARAM_ROWS];
+        let update = effects.maps[&0x63].1.clone().unwrap();
+        evaluate(&lua, update, ctx, &mut alley).unwrap();
+        assert_eq!(alley[1][0], 6.);
+        assert!(alley[2..8].iter().all(|lamp| lamp[3] == 64.));
         // The car keeps to the road, at an even speed and in the direction it faces.
         let (art, callback9) = &effects.maps[&0x09];
         assert!(art.meshes && art.size == (1024, 128));
@@ -553,9 +562,9 @@ mod tests {
             let mut params = [[0.; 4]; PARAM_ROWS];
             evaluate(&lua, callback9.clone().unwrap(), ctx, &mut params).unwrap();
             let row = params[1][2] as usize;
-            // Six lamps with their bulbs above the road.
+            // Six lamps with their bulbs above the sidewalk.
             assert_eq!((params[1][0], params[1][3], row), (6., 1., 8));
-            assert_eq!(params[3], [500., 292., 120., 64.]);
+            assert_eq!(params[3], [495., 287., 125., 69.]);
             assert_eq!(params[row + 1], [1., 2., 64., 1.]);
             params[row]
         };
@@ -616,8 +625,8 @@ mod tests {
         assert!(!map.actors.is_empty());
         // The strength is a matter of taste, but the sample has reflections on.
         assert!(effect.params[1][1] > 0.);
-        // The bulb of the third lamp, and the height of the ground.
-        assert_eq!(effect.params[4], [344., 416., 120., 64.]);
+        // The bulb of the third lamp, and the height of the sidewalk.
+        assert_eq!(effect.params[4], [339., 411., 125., 69.]);
         let tile = map.cells
             [crate::assets::levels::LAYER + (crate::assets::levels::BORDER + 50) * 64 + 31];
         assert_eq!(

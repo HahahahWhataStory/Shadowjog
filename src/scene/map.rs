@@ -39,6 +39,8 @@ pub(crate) struct Boxless {
     pub tile: bool,
     /// Its shape has boxes, which may still be smaller than the picture.
     pub boxed: bool,
+    /// The number of its shape, if it is a sidewalk.
+    pub paved: Option<u16>,
     pub bounds: [u16; 6],
 }
 
@@ -202,6 +204,11 @@ impl Game<'_> {
                         graphics.flat.append(&mut own);
                         continue;
                     }
+                    let number = shape & 0x1fff;
+                    let paved = Some(number).filter(|n| meshes::SIDEWALKS.contains(n));
+                    if paved.is_some() {
+                        graphics.paved.extend(&own)
+                    }
                     if !boxed && part.as_ref().is_some_and(|p| !p.upright) {
                         graphics.flat.append(&mut own)
                     }
@@ -218,7 +225,7 @@ impl Game<'_> {
                             .cutouts
                             .extend(own.into_iter().map(|tile| (tile, kind)));
                     }
-                    found.extend(part.map(|p| Boxless { boxed, ..p }))
+                    found.extend(part.map(|p| Boxless { boxed, paved, ..p }))
                 }
             }
         }
@@ -294,6 +301,7 @@ impl Game<'_> {
             card,
             tile: card && corners == 4 && rows > 0 && 2 * columns >= 3 * rows,
             boxed: false,
+            paved: None,
             bounds: [x[0], y[0], z[0], last(x), last(y), z[1]].map(|v| v as u16),
         })
     }

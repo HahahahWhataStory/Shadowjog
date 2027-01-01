@@ -35,17 +35,19 @@ local lamps = {
     [0x65] = {{184, 309, 200, 364}, {440, 308, 432, 364}, {632, 373, 648, 428}},
 }
 
--- All these streets are at the same height.
+-- All these streets are at the same height, and the lamps stand on sidewalks.
+-- The pavement of the alley is level with its road.
 local ground = 64
-for _, lights in pairs(lamps) do
+for map, lights in pairs(lamps) do
+    local sidewalk = map == 0x63 and ground or ground + 5
     for i, p in ipairs(lights) do
         local bulb_x, bulb_y, foot_x, foot_y = table.unpack(p)
         -- The arm of a lamp runs across the screen, so the bulb is as far
         -- from the viewer as the foot.
-        local across, sum = bulb_x - 384, 2 * (768 - foot_y - ground)
+        local across, sum = bulb_x - 384, 2 * (768 - foot_y - sidewalk)
         lights[i] = {
             x = bulb_x, y = bulb_y,
-            point = {(sum - across) / 2, (sum + across) / 2, ground + foot_y - bulb_y, ground},
+            point = {(sum - across) / 2, (sum + across) / 2, sidewalk + foot_y - bulb_y, sidewalk},
         }
     end
 end
@@ -197,8 +199,8 @@ local function weather(view)
     for _, point in ipairs(room or fixtures[view.map] or {}) do
         rows[#rows + 1] = point
     end
-    -- A positive z indexes a car. Negative values select a room or the alley.
-    if room or view.map == 0x63 then rows[2][3] = -view.map end
+    -- A positive z indexes a car. Negative values select a room.
+    if room then rows[2][3] = -view.map end
     if room then rows[1] = {0, 0, 0, 0} end
     -- Mercurial's script spawns these at the stage edge during the intro.
     -- They give off light until the original animation ends.

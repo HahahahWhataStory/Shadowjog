@@ -1695,6 +1695,8 @@ mod tests {
             entry(meshes::FENCE, [300, 296, 64, 300, 311, 100]),
             entry(meshes::PLANT, [336, 336, 64, 343, 343, 88]),
             entry(meshes::FENCE, [312, 320, 64, 327, 320, 100]),
+            entry(meshes::KERB, [200, 200, 64, 239, 299, 69]),
+            entry(meshes::KERB, [160, 260, 64, 239, 299, 69]),
         ];
         let mut cells = vec![1; 2 * PADDED * ROWS];
         // Adjacent pixels of a combined tile show the cutout and the art behind it.
@@ -1719,6 +1721,18 @@ mod tests {
                 || mesh_blocks(vec3f(318.5,300,88.25), vec3f(318.5,340,88.25))
                 || !mesh_blocks(vec3f(330,330.5,83.5), vec3f(350,350.5,83.5))
                 || mesh_blocks(vec3f(330,331.5,83.5), vec3f(350,351.5,83.5)) {
+                return vec3f(1.0);
+            }
+            // A kerb shades the road behind it, but not its own top or the foot
+            // of a wall on it.
+            if !mesh_blocks(vec3f(220,250,109), vec3f(241,250,64))
+                || mesh_blocks(vec3f(220,250,109), vec3f(260,250,64))
+                || mesh_blocks(vec3f(220,250,109), vec3f(230,250,69))
+                || mesh_blocks(vec3f(180,250,72), vec3f(230,250,66))
+                // Only the corner that both kerbs share is round.
+                || mesh_blocks(vec3f(238.5,298.5,109), vec3f(238.5,298.5,60))
+                || !mesh_blocks(vec3f(234,294,109), vec3f(234,294,60))
+                || !mesh_blocks(vec3f(238.5,201.5,109), vec3f(238.5,201.5,60)) {
                 return vec3f(1.0);
             }
             // Horizontal rays at the same height pass above the low

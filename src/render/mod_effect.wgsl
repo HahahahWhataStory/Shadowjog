@@ -88,7 +88,26 @@ fn map_surface(world: vec2f) -> Surface {
     }
     return Surface(face, normal, world_point(floor(world) + 0.5, z));
 }
-// Whether a box, rail or card is between two points. The last three units before
+// Whether the part of a ray within the bounds of a kerb passes outside of one of
+// its round corners. The radii are those of the artwork.
+fn passes_corner(corners: u32, low: vec2f, high: vec2f, a: vec2f, b: vec2f) -> bool {
+    for (var i = 0u; i < 4u; i++) {
+        if ((corners >> i) & 1u) == 0u { continue; }
+        let larger = vec2<bool>((i & 1u) != 0u, (i & 2u) != 0u);
+        let inward = select(vec2f(1.0), vec2f(-1.0), larger);
+        let radius = select(11.0, 7.0, i == 0u);
+        let center = select(low, high, larger) + radius * inward;
+        // From the center toward the corner.
+        let p = (center - a) * inward;
+        let q = (center - b) * inward;
+        if any(min(p, q) < vec2f(0.0)) { continue; }
+        let along = q - p;
+        let t = clamp(-dot(p, along) / max(dot(along, along), 1e-5), 0.0, 1.0);
+        if length(p + t * along) > radius { return true; }
+    }
+    return false;
+}
+// Whether a box, kerb, rail or card is between two points. The last three units before
 // `to` do not count, so a surface does not shade itself.
 fn mesh_blocks(origin: vec3f, to: vec3f) -> bool {
     let ray = to - origin;
@@ -108,6 +127,13 @@ fn mesh_blocks(origin: vec3f, to: vec3f) -> bool {
         let leave = min(min(far.x, far.y), min(far.z, end));
         if enter >= leave { continue; }
         if kind == 0u { return true; }
+        if kind == 7u {
+            // Scenery and people stand on the ground inside of a kerb.
+            if all(to > low + 0.1) && all(to < high - 0.1) { continue; }
+            if passes_corner(mod_tiles[at + 7u], low.xy, high.xy,
+                (origin + enter * ray).xy, (origin + leave * ray).xy) { continue; }
+            return true;
+        }
         if kind == 3u {
             // The distance above the rail varies linearly over the part of
             // the ray inside its bounds. Its minimum is at one of the ends.

@@ -74,7 +74,6 @@ fn scenery_reflection(p: vec2i, world: vec2f, shift: vec2f) -> vec3f {
     for (var h = 1; h <= 52; h++) {
         let up = vec2i(0, -h);
         if world_layer(p + up) == BACKDROP {
-            if -i32(game.params[1].z) == 0x63 && alley_floor(world_point(world + vec2f(up), ROAD).xy) { continue; }
             break;
         }
         if is_scenery(p + up, world + vec2f(up)) {
@@ -256,11 +255,19 @@ fn actor_at(world: vec2f) -> u32 {
     }
     return select(close, best, best > 0u);
 }
+// Where an actor stands. The game has sidewalks at the height of the road, so
+// move the feet onto the kerb that is drawn at the same pixel.
+fn actor_stands(at: vec3f) -> vec3f {
+    let ground = map_surface(world_pixel(at));
+    let step = ground.position.z - at.z;
+    if ground.face != 2u || step <= 0.0 || step > 8.0 { return at; }
+    return at + vec3f(-step, -step, step);
+}
 fn anyone_blocks(origin: vec3f, to: vec3f) -> bool {
     let first = first_actor();
     for (var i = first; i < first + u32(game.params[1].w); i++) {
         let actor = game.params[i];
-        if actor.w > 0.0 && i != lit_actor && actor_blocks(origin, to, actor.xyz, u32(actor.w)) { return true; }
+        if actor.w > 0.0 && i != lit_actor && actor_blocks(origin, to, actor_stands(actor.xyz), u32(actor.w)) { return true; }
     }
     return false;
 }
@@ -331,7 +338,9 @@ fn lamp(world: vec2f, light: vec4f, at: Surface, wet: f32, shift: f32, grain: f3
     let strength = facing * smoothstep(-0.30, 0.45, -dir.z) * reach * reach / (1.0 + far * far / 5000.0);
     if strength <= 0.002 { return vec2f(0.0, glow); }
     // Its own post is right beside the bulb, and would hide half of the street.
-    let clear = origin + ray * min(12.0 / max(length(ray.xy), 12.0), 1.0);
+    // Start above the kerbs, which still shade the road next to it.
+    let above = select(1.0, (origin.z - light.w - 3.0) / max(origin.z - to.z, 1.0), light.w > ROAD);
+    let clear = origin + ray * min(12.0 / max(length(ray.xy), 12.0), above);
     if known && (mesh_blocks(clear, to) || car_blocks(origin, to) || anyone_blocks(origin, to)) {
         return vec2f(0.0, glow);
     }
@@ -414,57 +423,20 @@ fn checker(q: vec2f) -> vec3f {
     return vec3f(select(0.39, 0.22, dark) * select(1.0, 0.78, line));
 }
 
-// The alley also has gaps between its painted pools. Its two legs meet
-// below the corner of the brick wall.
-fn alley_floor(q: vec2f) -> bool {
-    return all(q >= vec2f(280, 216)) && all(q < vec2f(608, 668))
-        && (q.x < 380.0 || q.y < 324.0);
-}
-
-// The same isometric joints run through the painted and missing parts of
-// the pavement. Brick courses use the wall's local height, even at the bend.
-fn alley_material(at: Surface) -> vec3f {
-    let q = at.position;
-    if at.face == 2u {
-        let grain = noise(floor(world_pixel(q)));
-        if q.x < 344.0 || q.y < 288.0 { return vec3f(0.084 + 0.032 * grain); }
-        let slab = q.xy / 16.0;
-        let edge = min(fract(slab.x), fract(slab.y));
-        let paver = 0.31 + 0.07 * noise(floor(slab)) + 0.06 * grain;
-        return vec3f(0.95, 0.92, 1.0) * paver * select(1.0, 0.55, edge < 0.07);
-    }
-    let h = q.z - ROAD;
-    let row = floor(h / 4.0);
-    let brick = vec2f((q.x + q.y) / 10.0 + 0.5 * (row % 2.0), h / 4.0);
-    let joint = fract(brick.x) < 0.1 || fract(brick.y) < 0.22;
-    let tone = select(0.62 + 0.38 * noise(floor(brick)), 0.36, joint);
-    return select(vec3f(0.36, 0.24, 0.18), vec3f(0.52, 0.47, 0.45), h < 10.0) * tone;
-}
-
 fn shade(p: vec2i, world: vec2f, original: vec3f) -> vec3f {
     let sky = game.params[0];
     let layer = info_at(p);
     if layer.x == 3u { return original; }
-    // A car row is positive. Only rooms and the alley pass a negative map ID.
+    // A car row is positive. Only rooms pass a negative map ID.
     let room = -i32(game.params[1].z);
-    let alley = room == 0x63;
-    let inside = room > 0 && !alley;
+    let inside = room > 0;
     let club = room == 0x56;
     let floor_at = world_point(world + 0.5, ROAD);
     let tile = map_pixel_tile(world, layer.x);
     let empty = layer.x == BACKDROP;
     let lines = tile >= 0xbb9u && tile <= 0xbd5u;
     let dance = club && cage_floor(floor_at.xy) && (empty || lines || (tile >= 0x12eau && tile <= 0x1311u));
-    let masonry = (tile >= 0x6f4u && tile <= 0x749u) || (tile >= 0x7d2u && tile <= 0x7efu)
-        || (tile >= 0x8e2u && tile <= 0x8feu);
-    let rebuild = alley && (empty || masonry);
-    let road = rebuild && alley_floor(floor_at.xy);
-    // The inside walls meet at (380, 324). Above the floor, solve for
-    // the height on the first wall intersected by the viewing ray.
-    let rise = min(floor_at.x - 380.0, floor_at.y - 324.0);
-    let wall = rebuild && rise >= 0.0 && rise < 49.0 &&
-        alley_floor(floor_at.xy - (rise + 0.01));
-    if empty && !dance && !road && !wall { return original; }
+    if empty && !dance { return original; }
     var color = original;
     var surface_at = Surface();
     var car = Hit();
@@ -477,19 +449,15 @@ fn shade(p: vec2i, world: vec2f, original: vec3f) -> vec3f {
             let actor = game.params[lit_actor];
             // Negative masks share the backing surface and its shadow.
             if actor.w > 0.0 {
-                let z = 768.0 - floor(world.y) - 0.5 - (actor.x + actor.y) / 2.0;
+                let foot = actor_stands(actor.xyz);
+                let z = 768.0 - floor(world.y) - 0.5 - (foot.x + foot.y) / 2.0;
                 surface_at = Surface(5u, vec3f(-0.7071, -0.7071, 0.0), world_point(floor(world) + 0.5, z));
             }
         }
     }
-    if dance || road {
+    if dance {
         surface_at = Surface(2u, vec3f(0, 0, 1), floor_at);
-        color = select(alley_material(surface_at), checker(floor_at.xy), dance);
-    } else if wall {
-        let left = floor_at.y - 324.0 <= floor_at.x - 380.0;
-        surface_at = Surface(select(3u, 4u, left), select(vec3f(-1, 0, 0), vec3f(0,-1, 0), left),
-            world_point(world + 0.5, ROAD + rise));
-        color = alley_material(surface_at);
+        color = checker(floor_at.xy);
     }
     if inside {
         var ambient = vec3f(0.40, 0.42, 0.51);
@@ -521,9 +489,9 @@ fn shade(p: vec2i, world: vec2f, original: vec3f) -> vec3f {
     let sun = mix(night, vec3f(1.0), sky.x) + vec3f(0.27, 0.08, -0.07) * sky.y;
     var c = color * sun * (1.0 - 0.18 * sky.z);
     let multiplier = game.params[1].y;
-    let pavement = select(1.0, 0.74, floor_at.x >= 344.0 && floor_at.y >= 288.0);
-    let material = select(select(surface(tile), pavement, road), 0.0, wall);
-    var wet = select(material * sky.w, 0.0, car.found);
+    // Water runs off the upright face of a kerb.
+    let upright = surface_at.face == 3u || surface_at.face == 4u;
+    var wet = select(surface(tile) * sky.w, 0.0, car.found || upright);
     var shift = vec2f(0.0);
     let grain = noise(floor(world * vec2f(0.24, 1.0)));
     if wet > 0.0 {

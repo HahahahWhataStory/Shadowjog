@@ -1568,6 +1568,10 @@ mod tests {
             ([500, 622, 150], meshes::Face::Left),
             ([444, 388, 100], meshes::Face::Card),
             ([560, 560, 64], meshes::Face::Top),
+            // The top of the sidewalk around the square, and both of its kerbs.
+            ([370, 285, 69], meshes::Face::Top),
+            ([356, 400, 66], meshes::Face::Right),
+            ([450, 268, 66], meshes::Face::Left),
         ] {
             let [x, y] = screen(at[0], at[1], at[2]);
             assert_eq!(o.baked[y as usize * W + x as usize].face, face, "{at:?}");
@@ -1631,6 +1635,13 @@ mod tests {
                     assert!((3000..4600).contains(&count(meshes::FENCE)));
                     assert!((700..1000).contains(&count(meshes::BENCH)));
                     assert!((450..600).contains(&count(meshes::PLANT)));
+                }
+                // Streets have raised sidewalks, in saved meshes too.
+                if matches!(map, 0x08..=0x0a | 0x1a | 0x1c..=0x1e | 0x21..=0x24 | 0x27 | 0x5d) {
+                    let kerbs = baked
+                        .iter()
+                        .filter(|p| s.meshes[p.entry].value == meshes::KERB);
+                    assert!(kerbs.count() > 15_000, "map {map:02X}");
                 }
                 let open = baked.iter().filter(|p| p.face == meshes::Face::Unknown);
                 let open = open.count();

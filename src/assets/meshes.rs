@@ -27,7 +27,27 @@ pub const FENCE: u16 = 4;
 pub const PLANT: u16 = 5;
 /// One solid piece of a bench, limited to bench artwork when baking.
 pub const BENCH: u16 = 6;
-pub const KINDS: [&str; 7] = ["box", "floor", "card", "rail", "fence", "plant", "bench"];
+/// A raised sidewalk. It is solid like a box, but only takes pavement artwork,
+/// so that its rounded corners stay as drawn.
+pub const KERB: u16 = 7;
+pub const KINDS: [&str; 8] = [
+    "box", "floor", "card", "rail", "fence", "plant", "bench", "kerb",
+];
+/// Height of the kerb faces in the artwork.
+const KERB_HEIGHT: i32 = 5;
+/// How much higher than the road some of their pictures are stored.
+const STEP: i32 = 8;
+/// From the far edge of a sidewalk picture to that of the top of its slabs.
+const KERB_BACK: i32 = KERB_HEIGHT + 8;
+/// Original shapes of the sidewalks: a straight part, the corners at the bottom,
+/// at the sides and at the top of the screen, and two short ends.
+const STRIP: u16 = 0x163;
+const NEAR_CORNER: u16 = 0x164;
+const END: u16 = 0x165;
+const SIDE_CORNER: u16 = 0x167;
+const FAR_CORNER: u16 = 0x16a;
+const STUB: u16 = 0x16b;
+pub const SIDEWALKS: [u16; 6] = [STRIP, NEAR_CORNER, END, SIDE_CORNER, FAR_CORNER, STUB];
 /// Size of the picture of a whole map, with its margins.
 pub const WIDTH: usize = 8 * PADDED;
 pub const HEIGHT: usize = 8 * ROWS;
@@ -89,7 +109,7 @@ pub fn validate(entries: &[Entry]) -> Result {
     for (i, e) in entries.iter().enumerate() {
         let b = e.bounds.map(|v| v as i16);
         if e.value as usize >= KINDS.len() || e.extra > 1 {
-            return Err(format!("Mesh {}: kind is 0 to 6, all art 0 or 1", i + 1));
+            return Err(format!("Mesh {}: kind is 0 to 7, all art 0 or 1", i + 1));
         }
         if (0..3).any(|i| b[i] > b[i + 3]) {
             return Err(format!("Mesh {}: reversed bounds", i + 1));
@@ -205,6 +225,67 @@ fn stair_rail(bounds: [u16; 6], boxes: &[[u16; 6]]) -> bool {
     count >= 6 && (4..=16).contains(&(b[5] - last))
 }
 
+/// Solids for the sidewalks. The kerb is a few units inside the edge of their
+/// picture toward the viewer. The artwork is 32 units deep on the ground, and its
+/// far edge is that of the raised top. Corners are two arms.
+fn kerbs(parts: &[Boxless], level: i32) -> Vec<Entry> {
+    const DEPTH: i32 = 39 - KERB_BACK;
+    let mut out = vec![];
+    for p in parts {
+        let b = p.bounds.map(|v| v as i16 as i32);
+        let Some(shape) = p.paved.filter(|_| b[2] <= level + STEP) else {
+            continue;
+        };
+        // Some are stored at another level, but at the same place on the screen.
+        let [x, y, right, far] = [b[0], b[1], b[3], b[4]].map(|v| v + b[2] - level);
+        let wide = right - x > far - y;
+        // Where the arms along y and along x begin, from the smaller bounds.
+        let (along_y, along_x) = match shape {
+            STRIP | STUB if wide => (None, Some(8)),
+            STRIP | STUB => (Some(8), None),
+            END if wide => (None, Some(4)),
+            END => (Some(4), None),
+            NEAR_CORNER => (Some(8), Some(8)),
+            FAR_CORNER => (Some(32), Some(32)),
+            _ if wide => (Some(4), Some(16)),
+            _ => (Some(16), Some(4)),
+        };
+        // An arm toward larger bounds begins at the kerb of the other one.
+        let start = |other: Option<i32>| other.filter(|&at| at <= 8).unwrap_or(0);
+        // Otherwise it ends at the far edge of that one.
+        let end = |other: Option<i32>, to: i32| match other {
+            Some(at) if at > 8 => to - KERB_BACK,
+            _ => to,
+        };
+        let arms = [
+            along_y.map(|at| {
+                [
+                    x + at,
+                    y + start(along_x),
+                    x + at + DEPTH,
+                    end(along_x, far),
+                ]
+            }),
+            along_x.map(|at| {
+                [
+                    x + start(along_y),
+                    y + at,
+                    end(along_y, right),
+                    y + at + DEPTH,
+                ]
+            }),
+        ];
+        for [x, y, right, far] in arms.into_iter().flatten() {
+            out.push(Entry {
+                value: KERB,
+                extra: 0,
+                bounds: [x, y, level, right, far, level + KERB_HEIGHT].map(|v| v as u16),
+            })
+        }
+    }
+    out
+}
+
 /// The boxes of the scenery and the walls, roofs and pavement without boxes, on
 /// a floor at the height where most of it stands.
 pub fn derive(boxes: Vec<[u16; 6]>, boxless: Vec<Boxless>) -> Vec<Entry> {
@@ -224,6 +305,7 @@ pub fn derive(boxes: Vec<[u16; 6]>, boxless: Vec<Boxless>) -> Vec<Entry> {
     // Wide enough for the margins.
     let [near, far] = [-512i16 as u16, 1535];
     let floor = entry(FLOOR, [near, near, level, far, far, level]);
+    let kerbs = kerbs(&boxless, level as i16 as i32);
     // Leave out what the main floor hides, and what already has a box.
     let inside = |s: &Boxless, b: &[u16; 6]| {
         (0..3).all(|i| {
@@ -237,7 +319,10 @@ pub fn derive(boxes: Vec<[u16; 6]>, boxless: Vec<Boxless>) -> Vec<Entry> {
         .filter(|s| !s.boxed)
         .filter(|s| match s.upright {
             true => !boxes.iter().any(|b| inside(s, b)),
-            false => s.bounds[2] as i16 > level as i16,
+            false => {
+                let step = if s.paved.is_some() { STEP } else { 0 };
+                s.bounds[2] as i16 as i32 > level as i16 as i32 + step
+            }
         })
         .map(|s| s.entry(0, level as i16 as i32))
         .collect();
@@ -306,6 +391,7 @@ pub fn derive(boxes: Vec<[u16; 6]>, boxless: Vec<Boxless>) -> Vec<Entry> {
         }
     }
     pieces.extend(others);
+    pieces.extend(kerbs);
     merge(pieces)
 }
 
@@ -432,6 +518,28 @@ pub fn complete(
         entries.push(piece);
         entries = merge(entries)
     }
+    // Patches also continue the sidewalks, which are still on the main floor there.
+    for _ in 0..12 {
+        if !entries.iter().any(|e| e.value == KERB) {
+            break;
+        }
+        let mut baked = bake(cells, graphics, &entries);
+        let mut open = BTreeSet::new();
+        for (i, p) in baked.iter_mut().enumerate() {
+            if p.face == Face::Top && p.entry == 0 && art[i].is_some_and(|a| a.paved) {
+                p.face = Face::Unknown;
+                open.insert(i);
+            }
+        }
+        let best = (entries.iter())
+            .filter(|e| e.value == KERB)
+            .flat_map(|e| (0..6).map(move |side| (e, side)))
+            .filter_map(|(e, side)| grow(e, side, &art, &baked, &open))
+            .max_by_key(|&(gain, _)| gain);
+        let Some((_, piece)) = best else { break };
+        entries.push(piece);
+        entries = merge(entries)
+    }
     entries
 }
 /// A piece that continues an entry at one of its sides, as far as pixels without
@@ -522,6 +630,8 @@ pub struct Graphics {
     pub sources: Vec<TileSources>,
     /// Those of the ground, pavement and roofs. All others are upright scenery.
     pub flat: BTreeSet<u16>,
+    /// Those of the sidewalks, without the gutter beside them.
+    pub paved: BTreeSet<u16>,
     /// Original graphic number to the mesh kind that follows its silhouette.
     pub cutouts: BTreeMap<u16, u16>,
 }
@@ -635,6 +745,7 @@ fn hit(e: &Entry, x: usize, y: usize, slack: f32) -> Option<(f32, Face, [f32; 3]
 #[derive(Clone, Copy)]
 struct Art {
     flat: bool,
+    paved: bool,
     cutout: Option<u16>,
 }
 
@@ -654,6 +765,7 @@ fn art(cells: &[u16], graphics: &Graphics) -> Vec<Option<Art>> {
         })?;
         Some(Art {
             flat: graphics.flat.contains(&source),
+            paved: graphics.paved.contains(&source),
             cutout: graphics.cutouts.get(&source).copied(),
         })
     };
@@ -664,12 +776,46 @@ fn takes(e: &Entry, art: Option<Art>) -> bool {
     // Use the original pixel owner, including through holes in combined tiles.
     art.is_some_and(|a| match e.value {
         FENCE | PLANT | BENCH => a.cutout == Some(e.value),
+        KERB => a.paved,
         _ => e.extra != 0 || a.flat == (e.value == FLOOR),
     })
 }
 
+/// The original has sidewalks and what stands on them at the height of the road.
+/// Put benches, lamps and railings on top of the kerbs, nearer to the viewer so
+/// that they stay at the same place on the screen.
+fn raised(entries: &[Entry]) -> Vec<Entry> {
+    let bounds = |e: &Entry| e.bounds.map(|v| v as i16 as i32);
+    let kerbs: Vec<_> = (entries.iter())
+        .filter(|e| e.value == KERB)
+        .map(bounds)
+        .collect();
+    let raise = |e: &Entry| {
+        let b = bounds(e);
+        let kerb = kerbs.iter().find(|k| {
+            b[2] >= k[2]
+                && (0..2).all(|i| b[i] >= k[i] - SLACK as i32 && b[i + 3] <= k[i + 3] + KERB_BACK)
+        });
+        let Some(up) = kerb.map(|k| k[5] - k[2]) else {
+            return e.clone();
+        };
+        let [x, y, z, right, far, top] = b;
+        Entry {
+            bounds: [x - up, y - up, z + up, right - up, far - up, top + up].map(|v| v as u16),
+            ..e.clone()
+        }
+    };
+    (entries.iter())
+        .map(|e| match e.value {
+            FLOOR | KERB => e.clone(),
+            _ => raise(e),
+        })
+        .collect()
+}
+
 /// Find the mesh of every pixel of the map, column by row as on the screen.
 pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel> {
+    let entries = &raised(entries)[..];
     let art = art(cells, graphics);
     let mut out: Vec<_> = art
         .iter()
@@ -723,6 +869,21 @@ pub fn bake(cells: &[u16], graphics: &Graphics, entries: &[Entry]) -> Vec<Pixel>
     out
 }
 
+/// The corners of a kerb where it meets another one. The artwork rounds these.
+/// In the order of smaller and larger x, first at the smaller y.
+fn round_corners(e: &Entry, entries: &[Entry]) -> u32 {
+    let corners = |e: &Entry| {
+        let [x, y, _, right, far, _] = e.bounds;
+        [[x, y], [right, y], [x, far], [right, far]]
+    };
+    (0..4)
+        .filter(|&i| {
+            (entries.iter()).any(|o| o.value == KERB && o != e && corners(o)[i] == corners(e)[i])
+        })
+        .map(|i| 1 << i)
+        .sum()
+}
+
 /// Entries that fit into the packed form, and words for each.
 pub const MOST: usize = 384;
 const WORDS: usize = 8;
@@ -738,6 +899,7 @@ pub fn pack(pixels: &[Pixel], entries: &[Entry]) -> Vec<u32> {
             entries.len()
         )
     }
+    let entries = &raised(entries)[..];
     let count = entries.len().min(MOST);
     let mut out = vec![0; 4 + MOST * WORDS];
     out[0] = count as u32;
@@ -749,6 +911,9 @@ pub fn pack(pixels: &[Pixel], entries: &[Entry]) -> Vec<u32> {
         if e.value == RAIL {
             let (axis, slope) = rail_gradient(b);
             words[7] = slope.to_bits() | ((axis as u32) << 31);
+        }
+        if e.value == KERB {
+            words[7] = round_corners(e, entries)
         }
         // The last unit on the ground counts.
         let b = [b[0], b[1], b[2], b[3] + 1., b[4] + 1., b[5]];
@@ -969,6 +1134,7 @@ mod tests {
             card: false,
             tile: false,
             boxed: false,
+            paved: None,
             bounds: [0, 0, 200, 50, 50, 200],
         };
         let pavement = Boxless {
@@ -976,6 +1142,7 @@ mod tests {
             card: false,
             tile: false,
             boxed: false,
+            paved: None,
             bounds: [0, 0, 64, 50, 50, 64],
         };
         assert_eq!(
@@ -987,6 +1154,68 @@ mod tests {
                 entry(FLOOR, 0, [0, 0, 200, 50, 50, 200]),
             ]
         );
+    }
+    #[test]
+    fn sidewalks_are_raised() {
+        const SLAB: u16 = 0x703;
+        let part = |shape, bounds| Boxless {
+            upright: false,
+            card: false,
+            tile: false,
+            boxed: false,
+            paved: Some(shape),
+            bounds,
+        };
+        // The bottom corner of the square at the morgue with the strips beside it,
+        // one of them stored 32 units lower and nearer to the viewer.
+        let parts = vec![
+            part(NEAR_CORNER, [348, 260, 64, 419, 331, 64]),
+            part(STRIP, [420, 292, 32, 515, 339, 32]),
+            part(STRIP, [348, 300, 64, 395, 395, 64]),
+        ];
+        let bench = [368, 304, 64, 379, 331, 83];
+        let entries = derive(vec![bench], parts);
+        let kerbs: Vec<_> = (entries.iter())
+            .filter(|e| e.value == KERB)
+            .map(|e| e.bounds)
+            .collect();
+        assert_eq!(
+            kerbs,
+            [[356, 268, 64, 382, 395, 69], [356, 268, 64, 483, 294, 69]]
+        );
+        // Only their common corner is round.
+        for e in entries.iter().filter(|e| e.value == KERB) {
+            assert_eq!(round_corners(e, &entries), 1);
+        }
+        // The bench stands on it, at the same place on the screen.
+        for (e, up) in entries.iter().zip(raised(&entries)) {
+            let by = if e.value == BENCH { 5 } else { 0 };
+            let [x, y, z, ..] = e.bounds;
+            assert_eq!(up.bounds[..3], [x - by, y - by, z + by]);
+        }
+        let mut sources = vec![TileSources::EMPTY; 1024];
+        sources[1].pixels = [SLAB; 64];
+        sources[2].pixels = [5; 64];
+        let graphics = Graphics {
+            sources,
+            flat: [SLAB, 5].into(),
+            paved: [SLAB].into(),
+            ..Default::default()
+        };
+        let baked = bake(&vec![1; 2 * LAYER], &graphics, &entries);
+        for (at, face) in [
+            ([370, 285, 69], Face::Top),
+            ([356, 350, 66], Face::Right),
+            ([430, 268, 66], Face::Left),
+            ([330, 330, 64], Face::Top),
+        ] {
+            let p = baked[screen(at)];
+            assert_eq!(p.face, face, "{at:?}");
+            assert!((p.at[2] - at[2] as f32).abs() <= 1.5, "{p:?}");
+        }
+        // Asphalt beside a rounded corner stays on the road.
+        let baked = bake(&vec![2; 2 * LAYER], &graphics, &entries);
+        assert_eq!(baked[screen([370, 285, 69])].at[2], 64.);
     }
     #[test]
     fn gaps_are_filled() {
@@ -1020,6 +1249,7 @@ mod tests {
             card: true,
             tile: false,
             boxed: true,
+            paved: None,
             bounds: [236, 236, 72, 284, 284, 120],
         };
         let done = complete(
