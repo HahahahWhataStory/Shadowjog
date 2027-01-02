@@ -1,10 +1,20 @@
 # Shadowjog
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 *Shadowrun* for the Super Nintendo, reimplemented in Rust.  This repository doesn't contain any assets from the game. You supply a valid US ROM, and the engine extracts assets from it.
 
 ## Run it
 
 For a release build, extract the archive for your system. On macOS, the universal ZIP supports Apple Silicon and Intel Macs. Open `Play.command` in the extracted folder to keep assets, settings and saves together. On Windows, open `shadowjog.exe`. The first launch asks for your headerless US Shadowrun ROM.
+
+The ROM can be a headerless `.sfc` or `.smc` file, or a ZIP containing one such file.
+
+### RecompLauncher
+
+In Easy Setup, select your US Shadowrun ROM. Setup extracts the assets and keeps a private copy of the ROM in `recompdata/assets` for future updates. Play starts the game directly. Use **Open Mods Folder** to add mods.
+
+Under RecompLauncher, Shadowjog uses `RECOMPLAUNCHER_DATA` as its working folder. Saves (`shadowjog.srm`) and settings (`shadowjog.cfg`) live there, separate from standalone play.
 
 ### Linux
 
@@ -36,6 +46,7 @@ Saves go to `shadowjog.srm` and settings to `shadowjog.cfg`, both in the current
 |---|---|
 | `--assets=DIR`, `--mods=DIR`, `--patches=DIR` | Use other folders than `assets`, `mods` and `patches` |
 | `--extract=ROM` | Extract this ROM again and stop |
+| `--prepare` with optional `--game=ROM` | Run windowless launcher setup using the supplied or retained ROM and stop |
 | `--save=FILE` | Use another save file |
 | `--wide`, `--instant-text`, `--shader=NAME` | Start with widescreen, instant text or a shader |
 | `--new-topics`, `--quick-items` | Start with hints for new topics or quick item actions |
