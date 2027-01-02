@@ -232,7 +232,7 @@ fn main() {
     if let Err(e) = result {
         eprintln!("{e}");
         #[cfg(all(windows, not(debug_assertions), not(test)))]
-        if !env::args_os().any(|arg| arg == "--headless") {
+        if !env::args_os().any(|arg| arg == "--headless" || arg == "--prepare") {
             show_error(&e);
         }
         std::process::exit(1)
@@ -252,6 +252,10 @@ fn show_error(message: &str) {
 }
 
 fn start() -> Result {
+    // All default paths, including those used by the editors, are relative.
+    if let Some(dir) = env::var_os("RECOMPLAUNCHER_DATA").filter(|d| !d.is_empty()) {
+        env::set_current_dir(&dir).map_err(|e| format!("Cannot open {dir:?}: {e}"))?;
+    }
     let args: Vec<_> = env::args().skip(1).collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
     let value = |name: &str| args.iter().find_map(|s| s.strip_prefix(name));
@@ -260,6 +264,9 @@ fn start() -> Result {
         .transpose()?;
     let headless = flag("--headless");
     let assets = std::path::Path::new(value("--assets=").unwrap_or("assets"));
+    if flag("--prepare") {
+        return extract::prepare(value("--game=").map(std::path::Path::new), assets);
+    }
     if let Some(rom) = value("--extract=") {
         return extract::run(rom.as_ref(), assets);
     }

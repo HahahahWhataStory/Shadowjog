@@ -29,7 +29,7 @@ pub(crate) fn select(root: &Path) -> Result<bool> {
     loop {
         let dialog = rfd::FileDialog::new()
             .set_title("Select your Shadowrun (US) ROM")
-            .add_filter("Super Nintendo ROM", &["sfc", "smc"])
+            .add_filter("Super Nintendo ROM", &["sfc", "smc", "zip"])
             .add_filter("All files", &["*"]);
         let Some(file) = dialog.pick_file() else {
             return Ok(false);
@@ -52,10 +52,76 @@ pub(crate) fn run(file: &Path, root: &Path) -> Result {
     write(&rom, root)
 }
 
+/// RecompLauncher repeats setup on updates, possibly without the original file.
+pub(crate) fn prepare(file: Option<&Path>, root: &Path) -> Result {
+    // Bump when an extraction change requires players to regenerate assets.
+    const VERSION: &str = "1";
+    let marker = root.join("version.txt");
+    let source = root.join("source.sfc");
+    println!("progress 0.01 Checking Shadowrun ROM");
+    // Only one cartridge passes read(), so any valid input gives the same assets.
+    let saved = read(&source);
+    let retained = saved.is_ok();
+    let rom = match file {
+        Some(path) => read(path).map_err(|e| format!("wrong-input game {e}"))?,
+        None => saved.map_err(|_| "wrong-input game Select your US Shadowrun ROM again.")?,
+    };
+    if retained
+        && fs::read_to_string(&marker).is_ok_and(|v| v == VERSION)
+        && !crate::assets::needs_setup(root)
+    {
+        println!("progress 1 Already built");
+        return Ok(());
+    }
+
+    println!("progress 0.1 Extracting scripts and resources");
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    if marker.try_exists().map_err(|e| e.to_string())? {
+        fs::remove_file(&marker).map_err(|e| e.to_string())?;
+    }
+    if !retained {
+        fs::write(&source, &rom).map_err(|e| e.to_string())?;
+    }
+    write(&rom, root)?;
+    fs::write(marker, VERSION).map_err(|e| e.to_string())?;
+    println!("progress 1 Ready to play");
+    Ok(())
+}
+
 fn read(file: &Path) -> Result<Vec<u8>> {
+    let input = fs::File::open(file).map_err(|e| e.to_string())?;
+    if file
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        let mut archive = zip::ZipArchive::new(input).map_err(|e| e.to_string())?;
+        let error = "Choose a ZIP containing one US Shadowrun ROM (.sfc or .smc).";
+        let mut index = None;
+        for (i, name) in archive.file_names().enumerate() {
+            let name = name.map_err(|e| e.to_string())?;
+            let Some(ext) = Path::new(name.as_ref()).extension() else {
+                continue;
+            };
+            if ext.eq_ignore_ascii_case("sfc") || ext.eq_ignore_ascii_case("smc") {
+                if index.is_some() {
+                    return Err(error.into());
+                }
+                index = Some(i);
+            }
+        }
+        let entry = archive
+            .by_index(index.ok_or(error)?)
+            .map_err(|e| e.to_string())?;
+        return read_rom(entry);
+    }
+    read_rom(input)
+}
+
+fn read_rom(input: impl Read) -> Result<Vec<u8>> {
     let mut data = vec![];
-    fs::File::open(file)
-        .and_then(|f| f.take(SIZE as u64 + 1).read_to_end(&mut data))
+    input
+        .take(SIZE as u64 + 1)
+        .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
     if format!("{:x}", Sha256::digest(&data)) != SHA256 {
         return Err("Select the US version of Shadowrun for Super Nintendo \
