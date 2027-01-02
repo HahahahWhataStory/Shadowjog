@@ -285,6 +285,7 @@ pub struct Settings {
     pub new_topics: bool,
     /// The menu of an actor has the items that work on it.
     pub quick_items: bool,
+    pub nightfall: bool,
     /// Which mistakes of the original are corrected, in the order of `Fix`.
     pub fixes: [bool; FIXES],
     pub fullscreen: bool,
@@ -304,6 +305,7 @@ impl Default for Settings {
             instant_text: false,
             new_topics: false,
             quick_items: false,
+            nightfall: false,
             fixes: Default::default(),
             fullscreen: false,
             gamepad: true,
@@ -331,6 +333,7 @@ impl Settings {
             instant_text: value("text").as_deref() == Some("instant"),
             new_topics: value("new_topics").as_deref() == Some("on"),
             quick_items: value("quick_items").as_deref() == Some("on"),
+            nightfall: value("nightfall").as_deref() == Some("on"),
             fixes: Fix::ALL.map(|(_, _, key)| value(key).as_deref() == Some("on")),
             fullscreen: value("display").as_deref() == Some("borderless"),
             gamepad: value("gamepad").as_deref() != Some("off"),
@@ -364,6 +367,7 @@ impl Settings {
             on(self.new_topics),
             on(self.quick_items)
         );
+        lines += &format!("nightfall={}\n", on(self.nightfall));
         for (fix, _, key) in Fix::ALL {
             lines += &format!("{key}={}\n", on(self.fixes(fix)))
         }
@@ -639,6 +643,9 @@ impl Host {
             r.sides = sides
         }
     }
+    pub fn has_gpu(&self) -> bool {
+        self.renderer.is_some()
+    }
     pub fn wide(&self) -> bool {
         self.settings.wide && self.renderer.is_some()
     }
@@ -796,6 +803,14 @@ impl Host {
                 ("Instant text".into(), on(s.instant_text)),
                 ("New topics are bold".into(), on(s.new_topics)),
                 ("Quick item actions".into(), on(s.quick_items)),
+                (
+                    "Nightfall".into(),
+                    if self.has_gpu() {
+                        on(s.nightfall)
+                    } else {
+                        "GPU required".into()
+                    },
+                ),
                 ("Back".into(), String::new()),
             ],
             Page::BugFixes => {
@@ -923,7 +938,7 @@ impl Host {
         let sideways = matches!(
             (page, row),
             (Page::Settings, 0..=1 | 4..=6 | 9)
-                | (Page::Enhancements, 0..=2)
+                | (Page::Enhancements, 0..=3)
                 | (Page::BugFixes, 0..FIXES)
                 | (Page::Keyboard, 0)
         );
@@ -992,6 +1007,13 @@ impl Host {
                     self.time(),
                     self.settings.quick_items
                 )
+            }
+            (Page::Enhancements, 3) => {
+                if !self.has_gpu() {
+                    return Ok(());
+                }
+                self.settings.nightfall ^= true;
+                println!("{:5} Nightfall: {}", self.time(), self.settings.nightfall)
             }
             (Page::Settings, 3) => {
                 self.open_menu(Page::BugFixes);
@@ -1464,7 +1486,8 @@ mod tests {
         assert_eq!(rows[1].0, "16:9 widescreen");
         assert_eq!(rows[2].0, "Enhancements");
         let options = h.menu_rows(Page::Enhancements);
-        for (name, _) in &options[..3] {
+        assert_eq!(options[3], ("Nightfall".into(), "GPU required".into()));
+        for (name, _) in &options[..4] {
             assert!(!rows.iter().any(|r| r.0 == *name));
         }
         for edge in [0x400, 0x400, 0x8000] {
@@ -1476,10 +1499,13 @@ mod tests {
                 .is_some_and(|m| m.page == Page::Enhancements && m.row == 0)
         );
         // Toggle with Right, Left and Confirm, then choose Back.
-        for edge in [0x100, 0x400, 0x200, 0x400, 0x8000, 0x400, 0x8000] {
+        for edge in [
+            0x100, 0x400, 0x200, 0x400, 0x8000, 0x400, 0x8000, 0x400, 0x8000,
+        ] {
             h.use_menu(edge);
         }
         assert!(h.settings.instant_text && h.settings.new_topics && h.settings.quick_items);
+        assert!(!h.settings.nightfall);
         assert!(Settings::from_text(&h.settings.to_text(None)).0 == h.settings);
         assert!(
             h.menu
@@ -1718,6 +1744,7 @@ mod tests {
                 let settings = Settings {
                     wide,
                     instant_text,
+                    nightfall: !wide,
                     ..Default::default()
                 };
                 let (read, shader) = Settings::from_text(&settings.to_text(Some("crt")));

@@ -160,11 +160,13 @@ impl Game<'_> {
         self.place_party()?;
         self.place_objects()?;
         self.place_camera()?;
-        let mut sources = self
-            .scripts
-            .as_ref()
-            .is_some_and(|s| s.effects.has(id, map))
-            .then(|| vec![crate::devices::picture::TileSources::EMPTY; 1024]);
+        // Nightfall can be switched on after the map has been drawn.
+        let mut sources = (self.host.has_gpu()
+            || self
+                .scripts
+                .as_ref()
+                .is_some_and(|s| s.effects.has(id, map)))
+        .then(|| vec![crate::devices::picture::TileSources::EMPTY; 1024]);
         self.draw_tiles(sources.as_deref_mut())?;
         let colors = self.get(Field::ColorsPending(0)).wrapping_add(1);
         self.set(Field::ColorsPending(0), colors);

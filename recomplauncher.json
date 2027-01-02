@@ -75,6 +75,17 @@
       ]
     },
     {
+      "group": "Display",
+      "id": "nightfall",
+      "label": "Nightfall",
+      "help": "Add changing daylight, rain, reflections and lighting on supported maps. Requires GPU rendering.",
+      "defaults": {"nightfall": "off"},
+      "choices": [
+        {"label": "Off", "set": {"nightfall": "off"}},
+        {"label": "On", "set": {"nightfall": "on"}}
+      ]
+    },
+    {
       "group": "Controls",
       "id": "gamepad",
       "label": "Gamepad",

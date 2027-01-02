@@ -89,8 +89,11 @@ impl Game<'_> {
         self.beside.clear();
         let list = self.host.wide();
         let mut reflect = false;
-        self.devices
-            .change_map(|map| reflect = map.sources.is_some());
+        if let Some(scripts) = &self.scripts {
+            self.devices.change_map(|map| {
+                reflect = map.sources.is_some() && scripts.effects.has(map.scene_id, map.map_id);
+            });
+        }
         let mut actors = Vec::new();
         self.drawing_time(2600)?;
         for i in (0..size).step_by(2).rev() {

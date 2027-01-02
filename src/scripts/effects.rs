@@ -40,10 +40,13 @@ pub type Picture = ((u32, u32), Vec<u8>);
 /// The shader, the texture, the kind of actor and whether it reads meshes.
 type Key = (PathBuf, Option<PathBuf>, Option<u16>, bool);
 
+type Registry = HashMap<u16, (Rc<Art>, Option<Function>)>;
+
 #[derive(Default)]
 pub struct Effects {
-    scenes: HashMap<u16, (Rc<Art>, Option<Function>)>,
-    maps: HashMap<u16, (Rc<Art>, Option<Function>)>,
+    scenes: Registry,
+    maps: Registry,
+    nightfall: Option<Registry>,
     files: HashMap<Key, Weak<Art>>,
 }
 
@@ -77,11 +80,39 @@ fn png(path: &Path) -> Result<Picture> {
 
 impl Effects {
     pub fn has(&self, scene: u16, map: u16) -> bool {
-        self.scenes.contains_key(&scene) || self.maps.contains_key(&map)
+        self.find(scene, map).is_some()
     }
 
     fn find(&self, scene: u16, map: u16) -> Option<&(Rc<Art>, Option<Function>)> {
-        self.scenes.get(&scene).or_else(|| self.maps.get(&map))
+        self.scenes
+            .get(&scene)
+            .or_else(|| self.maps.get(&map))
+            .or_else(|| self.nightfall.as_ref()?.get(&map))
+    }
+
+    /// Releases keep the editable example beside the program. Cargo runs from
+    /// the source tree, while RecompLauncher changes the working directory.
+    fn load_nightfall(lua: &Lua, sheet: impl Fn(u16) -> Result<Picture>) -> Result<Registry> {
+        let example = Path::new("examples/nightfall/nightfall.lua");
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join(example)))
+            .filter(|file| file.is_file())
+            .unwrap_or_else(|| example.into());
+        let mut bundled = Effects::default();
+        lua.scope(|scope| {
+            let register = scope.create_function_mut(|_, (id, options)| {
+                bundled.register(&path, id, true, options, &sheet)
+            })?;
+            let env = lua.create_table()?;
+            env.set("register_map_effect", register)?;
+            let meta = lua.create_table()?;
+            meta.set("__index", lua.globals())?;
+            env.set_metatable(Some(meta))?;
+            lua.load(path.as_path()).set_environment(env).exec()
+        })
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(bundled.maps)
     }
 
     pub fn register(
@@ -334,10 +365,30 @@ impl Game<'_> {
         if self.debug.meshes {
             return self.update_mesh_overlay();
         }
+        let enabled = self.host.settings.nightfall && self.host.has_gpu();
+        if let Some(scripts) = &mut self.scripts
+            && scripts.effects.nightfall.is_some() != enabled
+        {
+            scripts.effects.nightfall = if enabled {
+                match Effects::load_nightfall(&scripts.lua, |kind| sprites::sheet(self.rom, kind)) {
+                    Ok(maps) => Some(maps),
+                    Err(e) => {
+                        eprintln!("Nightfall: {e}");
+                        self.host.settings.nightfall = false;
+                        self.host.report(&e);
+                        return Ok(());
+                    }
+                }
+            } else {
+                None
+            };
+            self.devices.change_map(|m| m.effect = None);
+            self.load_surfaces();
+        }
         let Some(scripts) = &self.scripts else {
             return Ok(());
         };
-        if scripts.effects.scenes.is_empty() && scripts.effects.maps.is_empty() {
+        if !enabled && scripts.effects.scenes.is_empty() && scripts.effects.maps.is_empty() {
             return Ok(());
         }
         let mut view = None;
@@ -363,8 +414,11 @@ impl Game<'_> {
                     if let Err(e) = update(&lua, callback, g, (id, map), camera, &mut snapshot) {
                         eprintln!("Scene {id:03X} effect disabled: {e}");
                         let effects = &mut g.scripts.as_mut().unwrap().effects;
-                        if effects.scenes.remove(&id).is_none() {
-                            effects.maps.remove(&map);
+                        if effects.scenes.remove(&id).is_none()
+                            && effects.maps.remove(&map).is_none()
+                            && let Some(maps) = &mut effects.nightfall
+                        {
+                            maps.remove(&map);
                         }
                         g.devices.change_map(|m| m.effect = None);
                     } else {
@@ -386,21 +440,55 @@ mod tests {
 
     fn nightfall() -> (Lua, Effects) {
         let lua = Lua::new();
-        let script = Path::new("tests/mods/nightfall/nightfall.lua");
-        let mut effects = Effects::default();
-        lua.scope(|scope| {
-            let register = scope.create_function_mut(|_, (id, options)| {
-                effects.register(script, id, true, options, &|kind| {
-                    assert_eq!(kind, 126);
-                    Ok(((1024, 128), vec![0; 4 * 1024 * 128]))
-                })
-            })?;
-            lua.globals().set("register_map_effect", register)?;
-
-            lua.load(script).exec()
+        let maps = Effects::load_nightfall(&lua, |kind| {
+            assert_eq!(kind, 126);
+            Ok(((1024, 128), vec![0; 4 * 1024 * 128]))
         })
         .unwrap();
-        (lua, effects)
+        (
+            lua,
+            Effects {
+                maps,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn installed_effects_take_priority_over_nightfall() {
+        let (_lua, bundled) = nightfall();
+        let mut effects = Effects::default();
+        assert!(!effects.has(1, 0x5d));
+        let custom = bundled.maps[&0x2a].clone();
+        effects.nightfall = Some(bundled.maps);
+        assert!(effects.has(1, 0x5d));
+        effects.maps.insert(0x5d, custom.clone());
+        assert!(Rc::ptr_eq(&effects.find(1, 0x5d).unwrap().0, &custom.0));
+        effects.nightfall = None;
+        assert!(Rc::ptr_eq(&effects.find(1, 0x5d).unwrap().0, &custom.0));
+    }
+
+    #[test]
+    #[ignore = "needs ROM assets and a GPU"]
+    fn switch_nightfall_in_the_current_scene() {
+        let mut game = crate::test_game(4568);
+        game.levels = Some("assets/levels".into());
+        game.host.use_card("sharp").unwrap();
+        game.scripts = Some(game.load_scripts().unwrap());
+        assert_eq!(game.run(), Err(String::new()));
+        let mut checked = 0;
+        for enabled in [false, true, false, true] {
+            game.host.settings.nightfall = enabled;
+            game.update_scene_effect().unwrap();
+            game.devices.change_map(|map| {
+                assert_eq!(map.map_id, 0x5d);
+                assert!(map.sources.is_some());
+                assert_eq!(map.surfaces.is_some(), enabled);
+                assert_eq!(map.effect.is_some(), enabled);
+                checked += 1;
+            });
+        }
+        assert_eq!(checked, 4);
     }
 
     #[test]
@@ -596,7 +684,7 @@ mod tests {
     fn mesh_overlay_replaces_the_weather() {
         let mut game = crate::test_game(4568);
         game.levels = Some("assets/levels".into());
-        game.mods = Some("tests/mods/nightfall".into());
+        game.mods = Some("examples/nightfall".into());
         game.scripts = Some(game.load_scripts().unwrap());
         game.debug.meshes = true;
         assert_eq!(game.run(), Err(String::new()));
@@ -614,7 +702,7 @@ mod tests {
     #[ignore = "needs ROM assets"]
     fn demo_records_the_weather_with_the_picture() {
         let mut game = crate::test_game(4568);
-        game.mods = Some("tests/mods/nightfall".into());
+        game.mods = Some("examples/nightfall".into());
         game.scripts = Some(game.load_scripts().unwrap());
         assert_eq!(game.run(), Err(String::new()));
         let map = game.devices.picture().map.as_ref().unwrap();

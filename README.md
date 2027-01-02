@@ -74,8 +74,9 @@ Change the keys under **F1 → Keyboard bindings**. On the **Preset** row at the
 
 ## Optional help
 
-On Linux, macOS and Windows, press **Alt+Enter** (**Option+Return** on Mac keyboards) or use **F1 → Display** to toggle fullscreen. Open **F1 → Enhancements** for these three options. All are off by default.
+On Linux, macOS and Windows, press **Alt+Enter** (**Option+Return** on Mac keyboards) or use **F1 → Display** to toggle fullscreen. Open **F1 → Enhancements** for these options. All are off by default.
 
+- **[Nightfall](#mod-showcase)** adds a day and night cycle, rain, reflections and lighting on supported maps. Requires GPU rendering.
 - **Instant text** shows text immediately.
 - **New topics are bold**: under **Ask about**, a topic is bold while the person has a reply of their own to it that you have not heard. What you have heard is kept in each saved game, in a part of the slot that the original does not use. Topics are not marked in conversations that a mod adds.
 - **Quick item actions**: the menu of a person or thing also lists what you carry that works on it, such as **Give Iced Tea**. Items that would only get you a refusal are left out, and so are weapons, armor, grenades and healing, which work on many targets. Use those from the inventory.
@@ -160,11 +161,15 @@ For a portrait conversation, see [the registration and reply script](tests/mods/
 
 ![Jake stands under a flickering streetlight as a car passes in the rain, its headlights reflected on the wet road. Nightfall in widescreen with the CRT shader.](docs/nightfall.gif)
 
-Try the mod showcase [Nightfall](tests/mods/nightfall/nightfall.lua). It uses a 96-second day and a separate 41-second storm cycle. Ground darkens and collects reflections over nine seconds, then dries for 16 seconds after the rain stops. Individual impacts create expanding rings in a procedural normal map. The shader uses those normals to bend soft reflections of scenery, actors and streetlights. It is tested up to The Cage.
+[Nightfall](examples/nightfall/nightfall.lua) ships as editable Lua and WGSL files in `examples/nightfall` beside the executable. Switch it on or off under **F1 → Enhancements → Nightfall** and close the menu to see the change without restarting the scene. The game remembers your choice. You can also set it in RecompLauncher.
+
+To reload edits, return to play with Nightfall off, then enable it again. Keep a backup of edits because updates can replace these files. Installed scene and map effects take priority over Nightfall, including a separate copy in your mods folder.
+
+Nightfall uses a 96-second day and a separate 41-second storm cycle. Ground darkens and collects reflections over nine seconds, then dries for 16 seconds after the rain stops. Individual impacts create expanding rings in a procedural normal map. The shader uses those normals to bend soft reflections of scenery, actors and streetlights. It is tested up to The Cage.
 
 Lights use the [surface meshes](#surface-meshes) of their map: they light the ground and the walls that face them, and posts and benches cast shadows. People and the car do too, in the shape of their sprites. On the street outside the morgue, one of the game's own cars circles the square with the fountain, and its headlights work the same way.
 
-[Scene effects](src/extract/api/README.md#scene-effects) combine Lua, a [WGSL shader](tests/mods/nightfall/street.wgsl). They require GPU rendering and work with the F3 display shaders and widescreen.
+[Scene effects](src/extract/api/README.md#scene-effects) combine Lua, a [WGSL shader](examples/nightfall/street.wgsl). They require GPU rendering and work with the F3 display shaders and widescreen.
 
 The mod showcase is inspired by footage from [Shadowrun: After Dark](https://www.reddit.com/r/Shadowrun/comments/1yxu9or/shadow_run_after_dark_update/)
 

@@ -1359,7 +1359,7 @@ mod tests {
         assert!(r.compile("bad", "broken", true).is_err());
         r.compile(
             "street",
-            include_str!("../../tests/mods/nightfall/street.wgsl"),
+            include_str!("../../examples/nightfall/street.wgsl"),
             true,
         )
         .unwrap();
@@ -1435,7 +1435,7 @@ mod tests {
                 masks: mask.into(),
                 art: Rc::new(Art {
                     name: "nightfall".into(),
-                    source: include_str!("../../tests/mods/nightfall/street.wgsl").into(),
+                    source: include_str!("../../examples/nightfall/street.wgsl").into(),
                     size: (1, 1),
                     rgba: vec![0; 4],
                     meshes: false,
@@ -1646,7 +1646,7 @@ mod tests {
         // Rows of the wall appear on the road below it in reverse, none skipped.
         picture.colors[1] = 0;
         picture.map.as_mut().unwrap().effect =
-            effect(include_str!("../../tests/mods/nightfall/street.wgsl"));
+            effect(include_str!("../../examples/nightfall/street.wgsl"));
         let shot = render(&picture);
         for x in 16..240 {
             for channel in 0..3 {
