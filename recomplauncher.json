@@ -1,0 +1,208 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Shadowjog",
+  "repo": "HahahahWhataStory/Shadowjog",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Shadowrun (USA) for SNES (.sfc, .smc or .zip)",
+      "help": "Use a headerless ROM, loose or alone in a ZIP. Setup keeps a private copy for future updates.",
+      "formats": [{ "type": "file", "extensions": ["sfc", "smc", "zip"] }],
+      "dumps": [{ "name": "USA", "size": 1048576, "crc32": "3f34dff0" }]
+    }
+  ],
+  "prepare": {
+    "program": ["shadowjog.exe", "shadowjog"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "Extract Shadowrun scripts and resources",
+    "keeps_copy": true,
+    "done": [
+      "{data}/assets/version.txt",
+      "{data}/assets/source.sfc",
+      "{data}/assets/resources/index.txt",
+      "{data}/assets/tables.txt",
+      "{data}/assets/scripts.txt"
+    ]
+  },
+  "start": {
+    "program": ["shadowjog.exe", "shadowjog"],
+    "opens": "game"
+  },
+  "saves": ["{data}/shadowjog.srm"],
+  "folders": {
+    "game": [{ "path": "{data}/assets" }],
+    "mods": [{ "path": "{data}/mods" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "open": "mods" }
+  ],
+  "config": [
+    { "format": "ini", "file": [{ "path": "{data}/shadowjog.cfg" }] }
+  ],
+  "settings": [
+    {
+      "group": "Display",
+      "id": "display",
+      "label": "Window mode",
+      "defaults": {"display": "windowed"},
+      "choices": [
+        {"label": "Windowed", "set": {"display": "windowed"}},
+        {"label": "Borderless fullscreen", "set": {"display": "borderless"}}
+      ]
+    },
+    {
+      "group": "Display",
+      "id": "screen",
+      "label": "Aspect ratio",
+      "defaults": {"screen": "original"},
+      "choices": [
+        {"label": "Original", "set": {"screen": "original"}},
+        {"label": "Widescreen", "set": {"screen": "wide"}}
+      ]
+    },
+    {
+      "group": "Display",
+      "id": "shader",
+      "label": "Shader",
+      "defaults": {"shader": "sharp"},
+      "choices": [
+        {"label": "Sharp", "set": {"shader": "sharp"}},
+        {"label": "Smooth", "set": {"shader": "smooth"}},
+        {"label": "CRT", "set": {"shader": "crt"}},
+        {"label": "Lights", "set": {"shader": "lights"}}
+      ]
+    },
+    {
+      "group": "Controls",
+      "id": "gamepad",
+      "label": "Gamepad",
+      "defaults": {"gamepad": "on"},
+      "choices": [
+        {"label": "On", "set": {"gamepad": "on"}},
+        {"label": "Off", "set": {"gamepad": "off"}}
+      ]
+    },
+    {
+      "group": "Controls",
+      "id": "rumble",
+      "label": "Rumble",
+      "defaults": {"rumble": "on"},
+      "choices": [
+        {"label": "On", "set": {"rumble": "on"}},
+        {"label": "Off", "set": {"rumble": "off"}}
+      ]
+    },
+    {
+      "group": "Controls",
+      "id": "stick_cursor",
+      "label": "Right stick cursor",
+      "defaults": {"stick_cursor": "off"},
+      "choices": [
+        {"label": "Off", "set": {"stick_cursor": "off"}},
+        {"label": "On", "set": {"stick_cursor": "on"}}
+      ]
+    },
+    {
+      "group": "Controls",
+      "id": "mouse_cursor",
+      "label": "Mouse cursor",
+      "defaults": {"mouse_cursor": "always"},
+      "choices": [
+        {"label": "Always", "set": {"mouse_cursor": "always"}},
+        {"label": "On click", "set": {"mouse_cursor": "click"}}
+      ]
+    },
+    {
+      "group": "Enhancements",
+      "id": "text",
+      "label": "Text speed",
+      "defaults": {"text": "original"},
+      "choices": [
+        {"label": "Original", "set": {"text": "original"}},
+        {"label": "Instant", "set": {"text": "instant"}}
+      ]
+    },
+    {
+      "group": "Enhancements",
+      "id": "new_topics",
+      "label": "Bold new topics",
+      "defaults": {"new_topics": "off"},
+      "choices": [
+        {"label": "Off", "set": {"new_topics": "off"}},
+        {"label": "On", "set": {"new_topics": "on"}}
+      ]
+    },
+    {
+      "group": "Enhancements",
+      "id": "quick_items",
+      "label": "Quick item actions",
+      "defaults": {"quick_items": "off"},
+      "choices": [
+        {"label": "Off", "set": {"quick_items": "off"}},
+        {"label": "On", "set": {"quick_items": "on"}}
+      ]
+    },
+    {
+      "group": "Bug fixes",
+      "id": "fix_vest",
+      "label": "Bulletproof Vest in stock",
+      "defaults": {"fix_vest": "off"},
+      "choices": [
+        {"label": "Off", "set": {"fix_vest": "off"}},
+        {"label": "On", "set": {"fix_vest": "on"}}
+      ]
+    },
+    {
+      "group": "Bug fixes",
+      "id": "fix_firearms",
+      "label": "Cap Firearms at 9",
+      "defaults": {"fix_firearms": "off"},
+      "choices": [
+        {"label": "Off", "set": {"fix_firearms": "off"}},
+        {"label": "On", "set": {"fix_firearms": "on"}}
+      ]
+    },
+    {
+      "group": "Bug fixes",
+      "id": "fix_head_computer",
+      "label": "Prevent Pushkin softlock",
+      "defaults": {"fix_head_computer": "off"},
+      "choices": [
+        {"label": "Off", "set": {"fix_head_computer": "off"}},
+        {"label": "On", "set": {"fix_head_computer": "on"}}
+      ]
+    },
+    {
+      "group": "Bug fixes",
+      "id": "fix_default_weapons",
+      "label": "Shadowrunner stat fix",
+      "defaults": {"fix_default_weapons": "off"},
+      "choices": [
+        {"label": "Off", "set": {"fix_default_weapons": "off"}},
+        {"label": "On", "set": {"fix_default_weapons": "on"}}
+      ]
+    },
+    {
+      "group": "Startup",
+      "id": "renderer",
+      "label": "Renderer",
+      "in": "args",
+      "choices": [
+        {"label": "Automatic", "args": []},
+        {"label": "Software", "args": ["--software"]}
+      ]
+    },
+    {
+      "group": "Startup",
+      "id": "audio",
+      "label": "Audio",
+      "in": "args",
+      "choices": [
+        {"label": "Automatic", "args": []},
+        {"label": "Muted", "args": ["--mute"]}
+      ]
+    }
+  ]
+}
