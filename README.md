@@ -161,9 +161,7 @@ For a portrait conversation, see [the registration and reply script](tests/mods/
 
 ![Jake stands under a flickering streetlight as a car passes in the rain, its headlights reflected on the wet road. Nightfall in widescreen with the CRT shader.](docs/nightfall.gif)
 
-[Nightfall](examples/nightfall/nightfall.lua) ships as editable Lua and WGSL files in `examples/nightfall` beside the executable. Switch it on or off under **F1 → Enhancements → Nightfall** and close the menu to see the change without restarting the scene. The game remembers your choice. You can also set it in RecompLauncher.
-
-To reload edits, return to play with Nightfall off, then enable it again. Keep a backup of edits because updates can replace these files. Installed scene and map effects take priority over Nightfall, including a separate copy in your mods folder.
+[Nightfall](examples/nightfall/nightfall.lua) ships as editable Lua and WGSL files in `examples/nightfall` beside the executable. Switch it on or off under **F1 → Enhancements → Nightfall** and close the menu to see the change without restarting the scene.
 
 Nightfall uses a 96-second day and a separate 41-second storm cycle. Ground darkens and collects reflections over nine seconds, then dries for 16 seconds after the rain stops. Individual impacts create expanding rings in a procedural normal map. The shader uses those normals to bend soft reflections of scenery, actors and streetlights. It is tested up to The Cage.
 
