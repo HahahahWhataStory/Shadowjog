@@ -31,7 +31,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           New-Item -ItemType Directory shadowjog
-          Copy-Item target/release/shadowjog.exe, README.md, LICENSE shadowjog
+          Copy-Item target/release/shadowjog.exe, README.md, LICENSE, recomplauncher.json shadowjog
           Compress-Archive shadowjog "shadowjog-$env:GITHUB_REF_NAME-windows-x64.zip"
       - name: Test and build Linux
         if: runner.os == 'Linux'
@@ -40,7 +40,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir shadowjog
-          cp target/release/shadowjog README.md LICENSE .github/play.sh shadowjog/
+          cp target/release/shadowjog README.md LICENSE recomplauncher.json .github/play.sh shadowjog/
           chmod +x shadowjog/play.sh shadowjog/shadowjog
           tar -czf "shadowjog-${GITHUB_REF_NAME}-linux-x64.tar.gz" shadowjog
       - name: Test and build macOS
@@ -64,7 +64,7 @@ jobs:
           lipo shadowjog/shadowjog -verify_arch x86_64
           codesign --force --sign - shadowjog/shadowjog
           codesign --verify --all-architectures shadowjog/shadowjog
-          cp README.md LICENSE .github/Play.command shadowjog/
+          cp README.md LICENSE recomplauncher.json .github/Play.command shadowjog/
           chmod +x shadowjog/Play.command
           zip -r "shadowjog-${GITHUB_REF_NAME}-macos-universal.zip" shadowjog
       - uses: actions/upload-artifact@v7
